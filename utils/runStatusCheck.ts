@@ -83,7 +83,7 @@ export function parseCheckRunId(raw: { id: string } | null | undefined): number 
 // action package is on @octokit/rest v22 and the root project on v21, so a nominal type
 // would clash. only the two methods used here are listed.
 interface CheckRunResponse {
-  data: { id: number };
+  data: { id: number; head_sha: string };
 }
 type CheckRunStatus = "queued" | "in_progress" | "completed";
 type CheckRunOutput = { title: string; summary: string };
@@ -297,7 +297,7 @@ export async function finalizeRunStatusCheck(params: {
   reviewUrl?: string | undefined;
   /** the run's own final report, shown on success when nothing else carries it. */
   note?: string | undefined;
-}): Promise<void> {
+}): Promise<string> {
   const updateParams: UpdateCheckRunParams = {
     owner: params.owner,
     repo: params.repo,
@@ -314,7 +314,8 @@ export async function finalizeRunStatusCheck(params: {
     }),
   };
   if (params.detailsUrl) updateParams.details_url = params.detailsUrl;
-  await params.octokit.rest.checks.update(updateParams);
+  const updated = await params.octokit.rest.checks.update(updateParams);
+  return updated.data.head_sha;
 }
 
 /**
