@@ -985,6 +985,7 @@ export async function main(): Promise<MainResult> {
     };
 
     const agentPromise = agent.run({
+      checkDocsBudget: docsUpdate?.checkBudget,
       payload,
       resolvedModel,
       codexSpeed: runContext.repoSettings.codexSpeed, // FORK: codex speed tier

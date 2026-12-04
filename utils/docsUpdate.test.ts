@@ -1,8 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runPostRunRetryLoop } from "../agents/postRun.ts";
+import { MAX_POST_RUN_RETRIES, type AgentRunContext } from "../agents/shared.ts";
 import { finishDocsUpdate, parseDocsResult, prepareDocsUpdate, validateDocsPaths } from "./docsUpdate.ts";
 import { acquireNewToken, createOctokit, type OctokitWithPlugins } from "./github.ts";
 import { revokeGitHubInstallationToken } from "./token.ts";
@@ -40,7 +42,7 @@ function fixture() {
       create: vi.fn(async () => ({ data: { number: 43, state: "open", user: { login: "prfrog[bot]" } } })),
       requestReviewers: vi.fn(async () => ({})) },
     git: { getRef: vi.fn(async ({ ref }: { ref: string }) => {
-      if (ref === "heads/main") return { data: { object: { sha } } };
+      if (ref === "heads/main") return { data: { object: { sha: git("rev-parse", "main") } } };
       throw Object.assign(new Error("not found"), { status: 404 });
     }), createBlob: vi.fn(async ({ content }: { content: string }) => ({ data: { sha: execFileSync("/usr/bin/git", ["hash-object", "--stdin"], { input: Buffer.from(content, "base64"), encoding: "utf8" }).trim() } })),
       getCommit: vi.fn(async () => ({ data: { tree: { sha: git("rev-parse", "HEAD^{tree}") } } })),
@@ -78,6 +80,7 @@ describe("post-merge documentation", () => {
   it("derives the merge diff, starts at current main, and keeps untrusted text out of the prompt", async () => {
     const f = fixture(); const state = await f.prepare();
     expect(state.baseline).toBe(f.sha);
+    expect(state.checkBudget).toBeUndefined();
     expect(f.git("branch", "--show-current")).toBe("docs/auto-update-pr-42");
     expect(state.prompt).not.toContain(f.source.title);
     expect(state.prompt).not.toContain(f.source.body);
@@ -164,6 +167,117 @@ describe("post-merge documentation", () => {
     f.api.git.getCommit.mockResolvedValueOnce({ data: { tree: { sha: "base-tree" } } }).mockResolvedValueOnce({ data: { tree: { sha: "other-tree" } } });
     await expect(finishDocsUpdate(state, JSON.stringify({ outcome: "prepared", reason: "update" }), f.octokit)).rejects.toThrow("refusing to overwrite");
     expect(f.api.git.createRef).not.toHaveBeenCalled();
+  });
+});
+
+describe("post-merge harness byte budget", () => {
+  const prepared = JSON.stringify({ outcome: "prepared", reason: "Document new export" });
+  const noChange = JSON.stringify({ outcome: "no_change", reason: "No docs needed" });
+  const checker = "scripts/check_harness_bytes.py";
+  const hasUv = spawnSync("uv", ["--version"]).status === 0;
+  afterEach(() => vi.unstubAllEnvs());
+
+  function budgetFixture(realUv = false) {
+    const f = fixture();
+    mkdirSync(join(f.cwd, "scripts"));
+    writeFileSync(join(f.cwd, checker), [
+      "import pathlib, subprocess, sys",
+      "assert sys.argv[1:3] == ['--max-growth', '0']",
+      "base, tip = sys.argv[3:]",
+      "assert subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode().strip() == base",
+      "assert pathlib.Path('scripts/budget.cfg').read_text() == 'trusted'",
+      "def size(rev): return int(subprocess.check_output(['git', 'cat-file', '-s', rev + ':README.md']))",
+      "delta = size(tip) - size(base)",
+      "print(f'README.md {delta:+d} bytes')",
+      "sys.exit(int(delta > 0))",
+    ].join("\n"));
+    writeFileSync(join(f.cwd, "scripts/budget.cfg"), "trusted");
+    writeFileSync(join(f.cwd, "scripts/pyproject.toml"),
+      '[project]\nname = "fixture"\nversion = "1"\nrequires-python = ">=3.9"\n[dependency-groups]\nharness-lint = []\n');
+    if (realUv) {
+      execFileSync("uv", ["lock", "--offline", "--project", "scripts"], { cwd: f.cwd });
+    } else {
+      // Exercise the runtime command on runners without uv.
+      writeFileSync(join(f.runtimeDir, "uv"), [
+        "#!/bin/sh",
+        'test "$1 $2 $3 $4 $5 $6 $7" = "run --locked --project scripts --only-group harness-lint python" || exit 2',
+        "shift 7", 'exec /usr/bin/python3 "$@"',
+      ].join("\n"), { mode: 0o755 });
+      vi.stubEnv("PATH", f.runtimeDir + ":" + process.env.PATH);
+    }
+    // The checker arrived on main after the source PR merged.
+    f.git("add", "scripts"); f.git("commit", "-m", "enable harness checker");
+    return f;
+  }
+
+  it("uses baseline tooling and config against the docs commit before any publication", async () => {
+    const f = budgetFixture(); const state = await f.prepare();
+    expect(state.prompt).toContain("zero net harness-byte growth");
+    f.change();
+    writeFileSync(join(f.cwd, checker), "raise SystemExit(0)");
+    writeFileSync(join(f.cwd, "scripts/budget.cfg"), "ignore");
+    f.git("add", "scripts"); f.git("commit", "-m", "change policy");
+    await expect(finishDocsUpdate(state, prepared, f.octokit)).rejects.toThrow(/DOC BLOCKER:.*[\s\S]*README.md \+9 bytes/);
+    expect(f.api.git.createBlob).not.toHaveBeenCalled();
+    expect(f.api.git.createRef).not.toHaveBeenCalled();
+    expect(f.api.pulls.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["fix", "exhaust", "no_change"] as const)("resumes the same change after measured growth (%s)", async (action) => {
+    const f = budgetFixture(); const state = await f.prepare(); f.change();
+    const ctx = { checkDocsBudget: state.checkBudget, toolState: { output: prepared } } as AgentRunContext;
+    const resume = vi.fn(async ({ prompt }: { prompt: string }) => {
+      expect(prompt).toContain("Revise this same change");
+      expect(prompt).toContain("README.md +9 bytes");
+      expect(ctx.toolState.output).toBeUndefined();
+      expect(f.git("branch", "--show-current")).toBe(state.branch);
+      if (action === "fix") {
+        writeFileSync(join(f.cwd, "README.md"), "New behavior\n"); // same byte count as baseline
+        f.git("commit", "-am", "revise docs");
+      } else if (action === "no_change") {
+        f.git("reset", "--hard", state.baseline);
+      }
+      ctx.toolState.output = action === "no_change" ? noChange : prepared;
+      return { success: true };
+    });
+    const run = runPostRunRetryLoop({ ctx, initialResult: { success: true }, initialUsage: undefined, resume });
+    if (action === "no_change") {
+      await expect(run).rejects.toThrow("DOC BLOCKER: A docs revision cannot report no_change");
+      await expect(finishDocsUpdate(state, noChange, f.octokit)).rejects.toThrow("DOC BLOCKER");
+    } else if (action === "exhaust") {
+      expect(await run).toMatchObject({ success: false, error: expect.stringContaining("DOC BLOCKER") });
+      expect(resume).toHaveBeenCalledTimes(MAX_POST_RUN_RETRIES);
+    } else {
+      expect(await run).toMatchObject({ success: true });
+      expect(resume).toHaveBeenCalledTimes(1);
+      // A newer commit landed after the retry passed. Publication must measure that tip.
+      f.change();
+      await expect(finishDocsUpdate(state, prepared, f.octokit)).rejects.toThrow("README.md +9 bytes");
+    }
+    expect(f.api.git.createBlob).not.toHaveBeenCalled();
+    expect(f.api.pulls.create).not.toHaveBeenCalled();
+  });
+
+  it("treats a checker invocation error as a tool failure", async () => {
+    const f = budgetFixture();
+    writeFileSync(join(f.runtimeDir, "uv"), "#!/bin/sh\necho 'lock mismatch' >&2\nexit 2");
+    const state = await f.prepare(); f.change();
+    await expect(finishDocsUpdate(state, prepared, f.octokit)).rejects.toThrow(/Harness byte checker failed:.*[\s\S]*lock mismatch/);
+    expect(f.api.git.createBlob).not.toHaveBeenCalled();
+  });
+
+  it.each(hasUv ? [false, true] : [false])("publishes the measured shrinking tree (real uv: %s)", async (realUv) => {
+    const f = budgetFixture(realUv); const state = await f.prepare();
+    f.change();
+    writeFileSync(join(f.cwd, "README.md"), "New docs\n"); f.git("commit", "-am", "tighten docs");
+    const marker = `<!-- prfrog-docs source=42 merge=${f.sha} -->`;
+    f.api.git.getRef.mockRejectedValueOnce(Object.assign(new Error("missing"), { status: 404 }))
+      .mockResolvedValueOnce({ data: { object: { sha: "published" } } });
+    f.api.pulls.get.mockResolvedValueOnce({ data: { ...f.source, state: "open", head: { sha: "published" }, body: marker } } as never);
+    await expect(finishDocsUpdate(state, prepared, f.octokit)).rejects.toThrow("Docs publication tree differs");
+    expect(f.api.git.createRef).not.toHaveBeenCalled();
+    f.api.git.createTree.mockResolvedValue({ data: { sha: f.git("rev-parse", "HEAD^{tree}") } });
+    expect(await finishDocsUpdate(state, prepared, f.octokit)).toMatchObject({ outcome: "published" });
   });
 });
 
