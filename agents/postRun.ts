@@ -219,6 +219,12 @@ export async function collectPostRunIssues(
   ctx: AgentRunContext,
   options: { skipSummaryStale?: boolean } = {}
 ): Promise<PostRunIssues> {
+  // Docs publication accepts a local commit and an untracked PR body. Its
+  // revision prompt must never instruct the agent to push the working tree.
+  if (ctx.checkDocsBudget) {
+    const feedback = await ctx.checkDocsBudget(ctx.toolState.output);
+    return feedback ? { docsBudget: feedback } : {};
+  }
   const issues: PostRunIssues = {};
   const coverageIssue = await incompleteReviewIssue(ctx.toolState);
   if (coverageIssue) issues.reviewCoverage = coverageIssue;
@@ -265,6 +271,7 @@ export function buildPostRunPrompt(issues: PostRunIssues): string {
   // both hard-fail gates first (`stopHook` → `unsubmittedReview`), then the
   // soft gates (`dirtyTree` → `summaryStale`).
   const parts: string[] = [];
+  if (issues.docsBudget) parts.push(issues.docsBudget);
   if (issues.reviewCoverage) parts.push(issues.reviewCoverage);
   if (issues.stopHook) parts.push(buildStopHookPrompt(issues.stopHook));
   if (issues.unsubmittedReview) {
@@ -543,6 +550,7 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
 
     log.info(`» post-run retry (attempt ${gateResumeCount + 1}/${MAX_POST_RUN_RETRIES})`);
     const prompt = buildPostRunPrompt(issues);
+    if (issues.docsBudget) params.ctx.toolState.output = undefined;
     // summary-stale is a soft gate that must never flip a successful run to
     // failed. when it's the only issue and the resume itself errors out,
     // restore the pre-resume successful result and break — persistSummary
@@ -550,6 +558,7 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
     // write on its own, so no further coordination is needed here.
     const onlySummaryStale =
       issues.summaryStale !== undefined &&
+      issues.docsBudget === undefined &&
       issues.reviewCoverage === undefined &&
       issues.unsubmittedReview === undefined &&
       issues.stopHook === undefined &&
@@ -584,6 +593,10 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
     // a still-unchanged file at this point is the agent's deliberate
     // choice.
     finalIssues = await collectPostRunIssues(params.ctx, { skipSummaryStale: true });
+  }
+
+  if (result.success && finalIssues.docsBudget) {
+    return { ...result, success: false, error: `DOC BLOCKER: ${finalIssues.docsBudget}`, usage: aggregatedUsage };
   }
 
   if (result.success && finalIssues.reviewCoverage) {

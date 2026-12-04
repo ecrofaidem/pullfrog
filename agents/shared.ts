@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { AgentId } from "../external.ts";
 import type { ToolState } from "../toolState.ts";
 import { log } from "../utils/cli.ts";
+import type { DocsBudgetCheck } from "../utils/docsUpdate.ts";
 import type { ResolvedInstructions } from "../utils/instructions.ts";
 import type { ResolvedPayload } from "../utils/payload.ts";
 import type { ReviewSubagentLimits } from "../utils/reviewLenses.ts";
@@ -50,6 +51,7 @@ export interface SummaryStale {
 }
 
 export interface PostRunIssues {
+  docsBudget?: string;
   reviewCoverage?: string;
   stopHook?: StopHookFailure;
   dirtyTree?: string;
@@ -72,6 +74,7 @@ export interface PostRunIssues {
 
 export function hasPostRunIssues(issues: PostRunIssues): boolean {
   return (
+    issues.docsBudget !== undefined ||
     issues.reviewCoverage !== undefined ||
     issues.stopHook !== undefined ||
     issues.dirtyTree !== undefined ||
@@ -147,6 +150,7 @@ export interface AgentResult {
  * destructure a narrow subset.
  */
 export interface AgentRunContext {
+  checkDocsBudget?: DocsBudgetCheck | undefined;
   payload: ResolvedPayload;
   resolvedModel?: string | undefined;
   /** FORK: the repo's `codex.speed` setting; the codex harness lands it on a tier the account has. */

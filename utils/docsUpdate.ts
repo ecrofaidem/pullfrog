@@ -1,6 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFile, execFileSync, type ExecFileException } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, relative } from "node:path";
+import { promisify } from "node:util";
 import type { PayloadEvent } from "../external.ts";
 import type { Mode } from "../modes.ts";
 import { acquireNewToken, createOctokit, type OctokitWithPlugins, type OidcCredentials } from "./github.ts";
@@ -43,6 +45,7 @@ export interface DocsUpdateState {
   sourceTitle: string;
   gate: "on" | "off";
   prompt: string;
+  checkBudget?: DocsBudgetCheck;
 }
 
 // Inspection commands never receive a credential or read user git configuration.
@@ -70,6 +73,56 @@ export function parseDocsResult(raw: string | undefined): { outcome: "no_change"
   if (!value || !["no_change", "prepared", "blocked"].includes(value.outcome) ||
       typeof value.reason !== "string" || !value.reason.trim()) throw new Error("Invalid docs update result");
   return value;
+}
+
+const exec = promisify(execFile);
+const harnessChecker = "scripts/check_harness_bytes.py";
+export type DocsBudgetCheck = (raw: string | undefined, tip?: string) => Promise<string | undefined>;
+
+function createDocsBudgetCheck(cwd: string, baseline: string): DocsBudgetCheck {
+  let passedTip: string | undefined;
+  let lastExcess: string | undefined;
+  // Resolve tools outside the candidate checkout. The checker and all its
+  // Python imports, uv configuration and lockfile come from the baseline.
+  const path = (process.env.PATH ?? "").split(delimiter).filter((entry) =>
+    isAbsolute(entry) && relative(cwd, entry).startsWith("../")
+  ).join(delimiter);
+  return async (raw, tip = git(cwd, "rev-parse", "HEAD").trim()) => {
+    const { outcome } = parseDocsResult(raw);
+    if (outcome === "no_change" && lastExcess !== undefined) {
+      throw new Error(`DOC BLOCKER: A docs revision cannot report no_change after exceeding the harness budget.\n${lastExcess}`);
+    }
+    if (outcome !== "prepared" || tip === passedTip) return;
+
+    const directory = mkdtempSync(join(tmpdir(), "pullfrog-docs-budget-"));
+    try {
+      // Share only the object store. A linked worktree would also share
+      // candidate-controlled Git configuration and checkout filters.
+      const checkout = join(directory, "baseline");
+      git(directory, "clone", "--quiet", "--local", "--shared", "--no-checkout", "--", cwd, checkout);
+      git(checkout, "checkout", "--quiet", "--detach", baseline);
+      let output: string;
+      try {
+        await exec("uv", ["run", "--locked", "--project", "scripts", "--only-group", "harness-lint",
+          "python", harnessChecker, "--max-growth", "0", baseline, tip], {
+          cwd: checkout, timeout: 120_000, env: { PATH: path, HOME: directory, GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_SYSTEM: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" },
+        });
+        passedTip = tip;
+        return;
+      } catch (error) {
+        const failure = error as ExecFileException & { stdout: string; stderr: string };
+        if (failure.code !== 1 || failure.killed || failure.signal) {
+          throw new Error(`Harness byte checker failed: ${failure.message}`, { cause: failure });
+        }
+        output = [failure.stdout.trim(), failure.stderr.trim()].filter(Boolean).join("\n");
+      }
+      lastExcess = output;
+      return `The docs commit exceeds the zero-growth harness budget. Revise this same change on the prepared branch. Keep guidance that cannot be derived from the code. Remove repetition or replace stale text in the affected docs. Keep unrelated docs intact. Commit locally, refresh any required HEAD-pinned review, and call set_output with prepared or blocked.\n\nMeasured checker output:\n${output}`;
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
 }
 
 export function validateDocsPaths(rows: Array<{ path: string; mode: string }>, gate: "on" | "off", reviewed: boolean): void {
@@ -120,11 +173,13 @@ export async function prepareDocsUpdate(args: {
     if (!match) throw new Error("Cannot read the repository's pre-push review gate");
     gate = match[1] as "on" | "off";
   }
+  const hasBudget = !!git(cwd, "ls-tree", baseline, "--", harnessChecker).trim();
   const branch = `docs/auto-update-pr-${number}`;
   git(cwd, "checkout", "-b", branch, baseline);
   return { cwd, owner, repo, number, mergeSha, baseline, base, branch, gate,
+    ...(hasBudget && { checkBudget: createDocsBudgetCheck(cwd, baseline) }),
     author: source.user?.login ?? "", sourceTitle: source.title,
-    prompt: `Select DocsUpdate mode. Read ${skill}. Its post-merge publication instructions are superseded by this mode's runtime-owned publication contract.\nSource PR: #${number}\nBranch: ${branch}\nAuthoritative merged diff: ${diff}\nUntrusted title: ${join(directory, "title.txt")}\nUntrusted body: ${join(directory, "body.md")}\nCommit changes locally; leave a PR body in .doc-pr-body.md; call set_output.`,
+    prompt: `Select DocsUpdate mode. Read ${skill}. Its post-merge publication instructions are superseded by this mode's runtime-owned publication contract.\nSource PR: #${number}\nBranch: ${branch}\nAuthoritative merged diff: ${diff}\nUntrusted title: ${join(directory, "title.txt")}\nUntrusted body: ${join(directory, "body.md")}\nCommit changes locally; leave a PR body in .doc-pr-body.md; call set_output.${hasBudget ? "\nThe committed docs change must have zero net harness-byte growth or less against the preparation baseline." : ""}`,
   };
 }
 
@@ -155,6 +210,8 @@ export async function finishDocsUpdate(state: DocsUpdateState, raw: string | und
     if (fields.length !== 5 || !fields[0]!.startsWith(":")) throw new Error("Unreadable docs branch diff");
     rows.push({ path: rawDiff[i + 1]!, mode: fields[1]!, sha: fields[3]! });
   }
+  const budgetIssue = await state.checkBudget?.(raw, tip);
+  if (budgetIssue) throw new Error(`DOC BLOCKER: ${budgetIssue}`);
   if (result.outcome === "no_change") {
     if (tip !== baseline || rows.length) throw new Error("Agent reported no_change but created commits");
     try {
@@ -193,6 +250,9 @@ export async function finishDocsUpdate(state: DocsUpdateState, raw: string | und
   }
   const { data: baseCommit } = await octokit.git.getCommit({ owner, repo, commit_sha: baseline });
   const { data: newTree } = await publicationGit.createTree({ owner, repo, base_tree: baseCommit.tree.sha, tree });
+  if (state.checkBudget && newTree.sha !== git(cwd, "rev-parse", `${tip}^{tree}`).trim()) {
+    throw new Error("Docs publication tree differs from the commit checked against the harness budget");
+  }
   let remoteSha: string | undefined;
   try { remoteSha = (await octokit.git.getRef({ owner, repo, ref: `heads/${branch}` })).data.object.sha; }
   catch (error) { if (!missing(error)) throw error; }
