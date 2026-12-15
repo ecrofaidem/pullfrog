@@ -32,6 +32,7 @@ type Tier = Doc<"repos">["push"];
 
 interface Form {
   enabled: boolean;
+  docsUpdateEnabled: boolean;
   model: string;
   effort: string;
   reviewAuthorsMode: Doc<"repos">["reviewAuthorsMode"];
@@ -80,6 +81,7 @@ const TIMEOUT_RE = /^(\d+h)?(\d+m)?$/;
 function toForm(repo: Doc<"repos">): Form {
   return {
     enabled: repo.enabled,
+    docsUpdateEnabled: repo.docsUpdateEnabled ?? false,
     model: repo.model ?? "",
     effort: repo.effort === null ? "" : String(repo.effort),
     reviewAuthorsMode: repo.reviewAuthorsMode,
@@ -107,6 +109,7 @@ function toForm(repo: Doc<"repos">): Form {
 function toPatch(form: Form): RepoPatch {
   return {
     enabled: form.enabled,
+    docsUpdateEnabled: form.docsUpdateEnabled,
     model: form.model.trim() || null,
     effort: form.effort === "" ? null : Number(form.effort),
     reviewAuthorsMode: form.reviewAuthorsMode,
@@ -247,9 +250,12 @@ function SettingsPage() {
     >
       <h1 className="sr-only">Settings for {fullName(repo)}</h1>
 
-      <Group title="Repository" hint="The switch that everything below depends on.">
+      <Group title="Repository" hint="Control what the bot does in this repository.">
         <Row k="enabled" help="Off: the bot ignores this repo. Every review stops.">
           <EnabledControl value={form.enabled} onChange={(v) => set("enabled", v)} />
+        </Row>
+        <Row k="docs.update" help="After a PR merges into the default branch, the bot opens a follow-up PR if the docs need changes.">
+          <Toggle checked={form.docsUpdateEnabled} onChange={(v) => set("docsUpdateEnabled", v)} label="open docs update PRs" />
         </Row>
       </Group>
 
