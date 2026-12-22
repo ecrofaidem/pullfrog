@@ -10,7 +10,7 @@ import { findDanglingPromptToolRefs } from "./external.ts";
 import { reportProgress } from "./mcp/comment.ts";
 import { startInstallation } from "./mcp/dependencies.ts";
 import { startMcpHttpServer, type ToolContext } from "./mcp/server.ts";
-import { getSandboxMethod } from "./mcp/shell.ts";
+import { getSandboxMethod, narrowProcessPath, recordGitDir } from "./utils/sandbox.ts";
 import { computeModes } from "./modes.ts";
 import { isReviewRun } from "./utils/codexSpeed.ts";
 import { reviewSubagentsForRun } from "./utils/reviewSubagents.ts";
@@ -44,7 +44,7 @@ import {
 } from "./utils/credentialPool.ts";
 import { recordDiffReadFromToolUse } from "./utils/diffCoverage.ts";
 import { onExitSignal } from "./utils/exitHandler.ts";
-import { resolveGit, setGitAuthServer } from "./utils/gitAuth.ts";
+import { resolveGit, setGitAuthServer, snapshotGitHooks } from "./utils/gitAuth.ts";
 import { startGitAuthServer } from "./utils/gitAuthServer.ts";
 import {
   createOctokit,
@@ -70,6 +70,7 @@ import { applyOverrides } from "./utils/overrides.ts";
 import {
   type ProvisionablePackageManager,
   packageManagerBinDir,
+  provisionNpm,
   provisionPackageManager,
   resolvePackageManagerSpec,
 } from "./utils/packageManager.ts";
@@ -270,6 +271,7 @@ export async function main(): Promise<MainResult> {
   // below have persisted the PR summary and learnings they read from here.
   using tempDir = createTempDirectory();
   const tmpdir = tempDir.path;
+  provisionNpm(tmpdir);
 
   // install OpenCode + capture the BASELINE model set BEFORE dbSecrets and
   // Codex auth.json are in scope. this is the set of models OpenCode can
@@ -289,7 +291,7 @@ export async function main(): Promise<MainResult> {
   // customer run died before the agent started. with no repo dir resolved there
   // is nothing to protect, so the window simply does not open.
   const repoDir = payload.cwd;
-  const preIntrospectionDirty = !runContext.codexPool && repoDir ? await dirtyTrackedPaths({ cwd: repoDir }) : null;
+  const preIntrospectionDirty = !runContext.codexPool && repoDir ? dirtyTrackedPaths({ cwd: repoDir }) : null;
   const opencodeCliPath = runContext.codexPool ? undefined : await agents.opencode.install();
   if (opencodeCliPath !== undefined) captureBaselineModels({ cliPath: opencodeCliPath, tmpdir });
 
@@ -343,7 +345,7 @@ export async function main(): Promise<MainResult> {
 
   // close the window opened before the baseline capture.
   if (preIntrospectionDirty && repoDir) {
-    await restoreDirtiedSince({
+    restoreDirtiedSince({
       before: preIntrospectionDirty,
       actor: "model introspection",
       cwd: repoDir,
@@ -373,8 +375,6 @@ export async function main(): Promise<MainResult> {
     oidc: oidcCredentials,
   });
 
-  // Initial mints share the runner's ID token cache. Refresh uses the snapshot.
-  // Never pass token-minting credentials to any agent or shell tier.
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 
@@ -403,6 +403,8 @@ export async function main(): Promise<MainResult> {
         "profile — see https://docs.pullfrog.com/security#self-hosted-runners"
     );
   }
+
+  if (payload.shell !== "enabled") narrowProcessPath(tmpdir);
 
   // Proxy decision: mint an OpenRouter key for OSS repos or managed billing
   // accounts. BillingError (402) and TransientError (503) get rendered inside
@@ -639,6 +641,7 @@ export async function main(): Promise<MainResult> {
       shell: payload.shell,
       postCheckoutScript: runContext.repoSettings.postCheckoutScript,
     });
+    if (payload.shell !== "enabled") recordGitDir();
     timer.checkpoint("git");
 
     // pin the project's package manager via corepack BEFORE the setup hook
@@ -991,6 +994,7 @@ export async function main(): Promise<MainResult> {
       log.info("» inner activity safety net stood down — turn recovered");
     };
 
+    snapshotGitHooks(process.cwd());
     const agentPromise = agent.run({
       checkDocsBudget: docsUpdate?.checkBudget,
       payload,

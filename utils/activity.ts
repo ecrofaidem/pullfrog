@@ -23,6 +23,7 @@ export function isDebugEnabled(): boolean {
  * lives in AGENT_ACTIVITY_TIMEOUT_MS, applied explicitly at those sites.
  */
 export const DEFAULT_ACTIVITY_TIMEOUT_MS = 300_000;
+export const DEPENDENCY_INSTALL_DEADLINE_MS = 30 * 60_000;
 
 /**
  * flat idle budget for the agent activity watchdog (the outer process-output

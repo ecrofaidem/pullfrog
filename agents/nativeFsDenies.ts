@@ -112,7 +112,6 @@ export const CLAUDE_HOOK_ASSET_RELPATHS: readonly string[] = [
  * the whole dir so both bundled plugins and any future one are covered. */
 export const OPENCODE_PLUGIN_DIR_RELPATH = ".config/opencode/plugin" as const;
 
-/** Agent binaries run with credentials after a resume. Keep them out of the writable project. */
 export const AGENT_BIN_DIR_RELPATH = "agent-bin";
 export const OPENCODE_BIN_DIR_RELPATH = ".cache/opencode/bin";
 

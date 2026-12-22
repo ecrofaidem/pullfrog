@@ -1,5 +1,5 @@
 // changes to prompt assembly should be reflected in wiki/prompt.md
-import { execSync } from "node:child_process";
+import { $ } from "./shell.ts";
 import { encode as toonEncode } from "@toon-format/toon";
 import {
   type AgentId,
@@ -71,7 +71,7 @@ function buildRuntimeContext(ctx: InstructionsContext): string {
   let gitStatus: string | undefined;
   try {
     gitStatus =
-      execSync("git status --short", { encoding: "utf-8", stdio: "pipe" }).trim() || "(clean)";
+      $("git", ["status", "--short"], { log: false }) || "(clean)";
   } catch {
     // git not available or not in a repo
   }

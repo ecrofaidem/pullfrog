@@ -10,6 +10,7 @@ import { createChangeImpactArtifact } from "../utils/changeImpact.ts";
 import { log } from "../utils/cli.ts";
 import { countLines, createDiffCoverageState } from "../utils/diffCoverage.ts";
 import { $git, $gitFetchWithDeepen, DEEPEN_RETRY_DEPTH } from "../utils/gitAuth.ts";
+import { staleInstallNote } from "./dependencies.ts";
 import { executeLifecycleHook } from "../utils/lifecycle.ts";
 import { computeIncrementalDiff } from "../utils/rangeDiff.ts";
 import { createReviewCoverage, isCodexReview } from "../utils/reviewCoverage.ts";
@@ -280,8 +281,6 @@ async function ensureBeforeShaReachable(params: EnsureBeforeShaParams): Promise<
   } catch {
     // not available locally — create a temporary branch to fetch it
   }
-  // never for a fork: a base-repo branch at the fork's commit runs that code in the base
-  // repo's push workflows, with its secrets
   if (params.isFork) return false;
 
   const tempBranch = `pullfrog/tmp/${params.sha.slice(0, 12)}`;
@@ -1040,7 +1039,7 @@ export function CheckoutPrTool(ctx: ToolContext) {
         `when pushing, omit branchName to use the current branch. do not use remoteBranch as a local branch name.` +
         impactInstructions +
         hookWarningInstructions +
-        commitLogInstructions,
+        commitLogInstructions + staleInstallNote(ctx),
     } satisfies CheckoutPrResult;
   };
 

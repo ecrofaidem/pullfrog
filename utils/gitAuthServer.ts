@@ -141,8 +141,6 @@ export async function startGitAuthServer(tmpdir: string): Promise<GitAuthServer>
     // why neither the script nor the code is single-use. cleanup happens
     // in $git()'s finally.
     // 409 = code was already revoked by $git()'s finally (replay attempt).
-    // the prompt names the URL git is authenticating to (`for '<url>'` from git,
-    // `for "<url>"` from git-lfs); the token is only ever for the GitHub host.
     const origin = new URL(process.env.GITHUB_SERVER_URL || "https://github.com").origin;
     const content = [
       `#!/usr/bin/env node`,

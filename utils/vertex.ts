@@ -55,7 +55,6 @@ export function materializeVertexCredentials(params: {
 
   const blob = process.env[VERTEX_SERVICE_ACCOUNT_JSON_ENV];
   if (!blob) return undefined;
-  // a workflow `env:` value is masked only when its name ends in a sensitive suffix, and `_JSON` doesn't
   maskSecret(blob);
 
   const secretDir = createSecretDir();

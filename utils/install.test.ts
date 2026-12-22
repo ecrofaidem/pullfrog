@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installFromNpmTarball } from "./install.ts";
 
-// Only skip the wall-clock backoff. Keep the real retry and concurrent request handling.
 vi.mock("yes", async importOriginal => {
   const yes = await importOriginal<typeof import("yes")>();
   return { ...yes, query: (options: Parameters<typeof yes.query>[0]) => yes.query({ ...options, retry: [0] }) };

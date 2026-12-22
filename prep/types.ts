@@ -33,6 +33,7 @@ export type PrepOptions = {
 
 export interface PrepDefinition {
   name: string;
+  inputs: string[];
   shouldRun: () => Promise<boolean> | boolean;
   run: (options: PrepOptions) => Promise<PrepResult>;
 }

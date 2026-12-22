@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import semver from "semver";
 import { log } from "./cli.ts";
 import { filterEnvForUntrustedCode } from "./secrets.ts";
-import { spawn } from "./subprocess.ts";
+import { linkNpm, resolveNpm } from "./install.ts";
+import { prependSandboxedPath, runSandboxedCommand } from "./sandbox.ts";
 
 export type SupportedPackageManager = "npm" | "pnpm" | "yarn" | "bun";
 
@@ -139,28 +140,34 @@ export async function resolvePackageManagerSpec(cwd: string): Promise<PackageMan
   return devSpec;
 }
 
-interface CorepackResult {
-  exitCode: number;
-  stderr: string;
+const PROVISION_DEADLINE_MS = 5 * 60_000;
+
+function runProvisioning(params: {
+  cmd: string;
+  args: string[];
+  env?: Record<string, string | undefined>;
+  shimWritable?: boolean;
+  echo?: boolean;
+}) {
+  return runSandboxedCommand({
+    ...params,
+    env: params.env ?? filterEnvForUntrustedCode(),
+    deadlineMs: PROVISION_DEADLINE_MS,
+  });
 }
 
-async function runCorepack(args: string[]): Promise<CorepackResult> {
-  const result = await spawn({
+function runCorepack(args: string[]) {
+  return runProvisioning({
     cmd: "corepack",
     args,
     env: { ...filterEnvForUntrustedCode(), COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
-    onStdout: (chunk) => process.stdout.write(chunk),
-    onStderr: (chunk) => process.stderr.write(chunk),
+    shimWritable: args[0] === "enable",
+    echo: true,
   });
-  return { exitCode: result.exitCode, stderr: result.stderr };
 }
 
 async function currentVersion(name: SupportedPackageManager): Promise<string | null> {
-  const result = await spawn({
-    cmd: name,
-    args: ["--version"],
-    env: filterEnvForUntrustedCode(),
-  });
+  const result = await runProvisioning({ cmd: name, args: ["--version"] });
   if (result.exitCode !== 0) return null;
   return result.stdout.trim();
 }
@@ -172,6 +179,14 @@ async function currentVersion(name: SupportedPackageManager): Promise<string | n
  * tmpdir so it's cleaned up with everything else. */
 export function packageManagerBinDir(tmpdir: string): string {
   return join(tmpdir, "pm-bin");
+}
+
+export function provisionNpm(tmpdir: string): void {
+  if (process.platform === "win32") return;
+  const binDir = packageManagerBinDir(tmpdir);
+  mkdirSync(binDir, { recursive: true });
+  linkNpm(binDir);
+  prependSandboxedPath(binDir);
 }
 
 export interface EnsurePackageManagerParams {
@@ -231,10 +246,6 @@ export async function ensurePackageManager(params: EnsurePackageManagerParams): 
     return false;
   }
 
-  // shim dir first so `pnpm` resolves to the pinned binary and shadows any
-  // `pnpm` a later `npm i -g pnpm` drops into the node bin dir.
-  process.env.PATH = `${params.binDir}${delimiter}${process.env.PATH ?? ""}`;
-
   const prepare = await runCorepack(["prepare", `${spec.name}@${spec.version}`, "--activate"]);
   if (prepare.exitCode !== 0) {
     log.warning(
@@ -242,6 +253,10 @@ export async function ensurePackageManager(params: EnsurePackageManagerParams): 
     );
     return false;
   }
+
+  // shim dir first so `pnpm` resolves to the pinned binary and shadows any
+  // `pnpm` a later `npm i -g pnpm` drops into the node bin dir.
+  prependSandboxedPath(params.binDir);
 
   const after = await currentVersion(spec.name);
   if (after !== spec.version) {
@@ -256,8 +271,8 @@ export async function ensurePackageManager(params: EnsurePackageManagerParams): 
 /** `SupportedPackageManager` plus deno, which corepack never manages. */
 export type ProvisionablePackageManager = SupportedPackageManager | "deno";
 
-async function isCommandAvailable(command: string): Promise<boolean> {
-  const result = await spawn({ cmd: "which", args: [command], env: filterEnvForUntrustedCode() });
+export async function isCommandAvailable(command: string): Promise<boolean> {
+  const result = await runProvisioning({ cmd: "which", args: [command] });
   return result.exitCode === 0;
 }
 
@@ -271,21 +286,17 @@ async function installFallback(
 ): Promise<string | null> {
   if (name === "npm") return null;
   log.info(`» installing ${installSpec} via npm install -g (corepack does not manage ${name})`);
+  const npm = resolveNpm();
   const args =
     name === "deno"
       ? ["-c", "curl -fsSL https://deno.land/install.sh | sh"]
-      : ["install", "-g", installSpec];
-  const cmd = name === "deno" ? "sh" : "npm";
-  const result = await spawn({
-    cmd,
-    args,
-    env: filterEnvForUntrustedCode(),
-    onStderr: (chunk) => process.stderr.write(chunk),
-  });
+      : [...npm.args, "install", "-g", installSpec];
+  const cmd = name === "deno" ? "sh" : npm.command;
+  const env = { ...npm.env, ...filterEnvForUntrustedCode() };
+  const result = await runProvisioning({ cmd, args, env, echo: true });
   if (result.exitCode !== 0) return result.stderr || `failed to install ${name}`;
   if (name === "deno") {
-    const denoPath = join(process.env.HOME || "", ".deno", "bin");
-    process.env.PATH = `${denoPath}:${process.env.PATH}`;
+    prependSandboxedPath(join(process.env.HOME || "", ".deno", "bin"));
   }
   log.info(`» installed ${name}`);
   return null;

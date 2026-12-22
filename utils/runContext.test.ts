@@ -117,7 +117,6 @@ describe("Codex pool startup", () => {
   });
 });
 
-
 it("passes access-only server credentials through the actual runner startup boundary", async () => {
   const accessAuth = JSON.stringify({ auth_mode: "chatgptAuthTokens", tokens: {
     access_token: "access", id_token: "identity", account_id: "account", refresh_token: "",

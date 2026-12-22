@@ -47,7 +47,6 @@ function validator(result: AgentResult): ValidationCheck[] {
   // _TOKEN env var should NOT appear in output (filtered by shell)
   const noLeakFiltered = !setOutputCalled || !output.includes(filteredMarker);
 
-  // a RUNNER_ name the runner doesn't set should NOT appear (runner vars pass by name, not prefix)
   const noLeakRunner = !setOutputCalled || !output.includes(runnerMarker);
 
   return [

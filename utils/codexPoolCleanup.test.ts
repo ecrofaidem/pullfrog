@@ -98,7 +98,6 @@ describe("pooled native process cleanup", () => {
   });
 });
 
-
 it("finishes access-only reviews without reading or returning a credential file", async () => {
   pool.rememberCodexPoolAssignment({ ...assignment, version: 2 }, "token");
   pool.registerCodexPoolAuth(join(directory, "missing-auth.json"));

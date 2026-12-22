@@ -11,8 +11,6 @@ const UploadFileParams = type({
   path: type.string.describe("absolute path to file to upload"),
 });
 
-// Uploads run outside the shell sandbox. Check the opened file and cap the bytes read
-// even if a writer appends data after the size check.
 export function readUploadable(ctx: ToolContext, file: string): Buffer {
   const maxBytes = 10 * 1024 * 1024;
   const real = fs.realpathSync(file);

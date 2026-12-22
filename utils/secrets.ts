@@ -26,14 +26,8 @@ export function isSensitiveEnvName(key: string): boolean {
 
 // --- subprocess env filtering ---
 
-// prefixes whose vars are safe to pass through (runner image toolchain paths)
 const SAFE_ENV_PREFIXES = ["JAVA_HOME_", "GOROOT_"];
 
-/**
- * the runner's own variables, by name: GitHub's documented defaults, and `RUNNER_TRACKING_ID`, by which
- * the runner kills a job's orphaned processes. a `GITHUB_` prefix also passed a workflow's own `GITHUB_PAT`.
- * https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
- */
 const RUNNER_ENV_NAMES = [
   "GITHUB_ACTION",
   "GITHUB_ACTION_PATH",
@@ -94,6 +88,7 @@ const SAFE_ENV_NAMES = new Set([
   "PATH",
   "SHELL",
   "SHLVL",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "TERM",
   "TMPDIR",
   "TZ",
@@ -153,17 +148,6 @@ function isSafeEnvVar(key: string): boolean {
   return SAFE_ENV_PREFIXES.some((p) => key.startsWith(p));
 }
 
-/**
- * GitHub Actions workflow-command FILE paths. Writing to any of them mutates the
- * job itself — `$GITHUB_ENV` injects env into later steps, `$GITHUB_PATH`
- * prepends to PATH, `$GITHUB_OUTPUT` forges step outputs. They pass
- * `isSafeEnvVar` as GitHub defaults and carry no secret, so
- * they were never the allowlist's concern — but a package manager running a
- * third-party `postinstall` is arbitrary code execution OUTSIDE the shell tool's
- * mount namespace (see wiki/security.md), which is exactly the boundary those
- * files let it cross. Handing it the exact paths is strictly worse than making
- * it guess them.
- */
 const WORKFLOW_COMMAND_ENV_NAMES = [
   "GITHUB_ENV",
   "GITHUB_PATH",
