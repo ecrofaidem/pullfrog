@@ -280,6 +280,7 @@ describe("isProviderBillingExhausted (#835)", () => {
 describe("isProviderUsageLimit (#1474)", () => {
   it("matches the Codex / Zen usage cap and nothing billing-shaped", () => {
     expect(isProviderUsageLimit("provider error: The usage limit has been reached")).toBe(true);
+    expect(isProviderUsageLimit("已达到 5 小时的使用上限。您的限额将在 2026-12-20 16:09:14 重置。")).toBe(true);
     expect(isProviderUsageLimit("provider error: Insufficient account funds")).toBe(false);
   });
 });

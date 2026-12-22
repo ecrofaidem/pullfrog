@@ -133,7 +133,7 @@ const PROVIDER_ERROR_PATTERNS: ProviderErrorPattern[] = [
   // headers (no separator between "rate" and "limit") which routinely
   // appear in dumped 401 / 4xx error JSON.
   { regex: /\brate[_ ]limit/i, label: "rate limited" },
-  { regex: /\byour limit will reset\b/i, label: PROVIDER_USAGE_LIMIT_LABEL },
+  { regex: /\byour limit will reset\b|您的限额将在.+?重置/i, label: PROVIDER_USAGE_LIMIT_LABEL },
   { regex: /\bRESOURCE_EXHAUSTED\b/, label: "quota exhausted" },
   // Google gRPC `INTERNAL` status. word-boundary anchors reject
   // `INTERNAL_SERVER_ERROR` (HTTP 500 message that may appear in unrelated

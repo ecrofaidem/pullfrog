@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { formatApiKeyErrorSummary, isApiKeyAuthError, validateAgentApiKey } from "./apiKeys.ts";
+import { formatApiKeyErrorSummary, isApiKeyAuthError, isClaudeSessionLimitError, validateAgentApiKey } from "./apiKeys.ts";
 
 const savedEnv = { ...process.env };
+
+it("recognizes Claude family and window limits without taking over Codex usage messages", () => {
+  expect(isClaudeSessionLimitError("You've reached your Fable limit. Switch to another model to continue.")).toBe(true);
+  expect(isClaudeSessionLimitError("You've hit your 5-hour limit · resets 9pm (UTC)")).toBe(true);
+  expect(isClaudeSessionLimitError("You've hit your usage limit.")).toBe(false);
+});
 
 const ENV_KEYS_TO_STRIP = [
   /_API_KEY$/,
