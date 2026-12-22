@@ -8,6 +8,8 @@ import { resolveBodyAssets } from "../utils/body.ts";
 import { stripExistingFooter } from "../utils/buildPullfrogFooter.ts";
 import { isPullfrog } from "../utils/isPullfrog.ts";
 import { log } from "../utils/log.ts";
+import { primaryRepoState } from "../toolState.ts";
+import { assertOwnTarget, isReaderRun } from "./currentObject.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, tool } from "./shared.ts";
 
@@ -42,10 +44,10 @@ query ($owner: String!, $name: String!, $prNumber: Int!, $cursor: String) {
               startLine
               originalLine
               originalStartLine
-              author { login }
+              author { login __typename }
               pullRequestReview {
                 databaseId
-                author { login }
+                author { login __typename }
               }
               reactionGroups {
                 content
@@ -74,10 +76,10 @@ export type ReviewThreadComment = {
   startLine: number | null;
   originalLine: number | null;
   originalStartLine: number | null;
-  author: { login: string } | null;
+  author: { login: string; __typename?: string } | null;
   pullRequestReview: {
     databaseId: number | null;
-    author: { login: string } | null;
+    author: { login: string; __typename?: string } | null;
   } | null;
   reactionGroups: Array<{
     content: string;
@@ -394,7 +396,8 @@ export function buildThreadBlocks(
 
     // show all comments in the thread (full conversation history)
     for (const comment of allComments) {
-      const author = comment.author?.login ?? "unknown";
+      const login = comment.author?.login ?? "unknown";
+      const author = comment.author?.__typename === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login;
       const isTargetReview = comment.pullRequestReview?.databaseId === reviewId;
       const marker = isTargetReview ? " *" : "";
 
@@ -594,7 +597,7 @@ export function concurrentThreads(
 
     const comments = thread.comments.nodes.filter((c): c is ReviewThreadComment => c !== null);
     if (comments.length === 0) return false;
-    if (comments.some((c) => isPullfrog(c.author?.login))) return false;
+    if (comments.some((c) => isPullfrog(c.author?.login, c.author?.__typename))) return false;
 
     return input.addressScope === "all" || comments.some((c) => mentionsPullfrog(c.body));
   });
@@ -926,6 +929,17 @@ export function ListPullRequestReviewsTool(ctx: ToolContext) {
   });
 }
 
+const REVIEW_THREAD_PR_QUERY = `
+query($threadId: ID!) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      pullRequest { number repository { nameWithOwner } }
+      comments(first: 1) { nodes { author { login __typename } } }
+    }
+  }
+}
+`;
+
 const RESOLVE_REVIEW_THREAD_MUTATION = `
 mutation($threadId: ID!) {
   resolveReviewThread(input: {threadId: $threadId}) {
@@ -951,6 +965,28 @@ export function ResolveReviewThreadTool(ctx: ToolContext) {
       "Do not resolve threads that are already resolved, threads where no action was taken (unless you are withdrawing your own finding), or threads where you disagree with the feedback.",
     parameters: ResolveReviewThread,
     execute: execute(async (params) => {
+      const mode = ctx.toolState.selectedMode;
+      const reviewing = mode === "Review" || mode === "IncrementalReview";
+      if (isReaderRun(ctx) || reviewing) {
+        const { node } = await ctx.octokit.graphql<{
+          node: {
+            pullRequest: { number: number; repository: { nameWithOwner: string } };
+            comments: { nodes: { author: ReviewThreadComment["author"] }[] };
+          } | null;
+        }>(REVIEW_THREAD_PR_QUERY, { threadId: params.thread_id });
+        const pr = node?.pullRequest;
+        if (!pr || pr.repository.nameWithOwner.toLowerCase() !== `${ctx.repo.owner}/${ctx.repo.name}`.toLowerCase()) {
+          throw new Error("Review thread not found on this repository.");
+        }
+        assertOwnTarget(ctx, pr.number);
+        const author = node?.comments.nodes[0]?.author;
+        if (reviewing && pr.number !== (primaryRepoState(ctx.toolState).issueNumber ?? ctx.payload.event.issue_number)) {
+          throw new Error("Only resolve threads on the PR under review.");
+        }
+        if (!author || author.__typename !== "Bot" || !isPullfrog(author.login)) {
+          throw new Error("Only the original reviewer may resolve this thread.");
+        }
+      }
       try {
         const response = await ctx.octokit.graphql<{
           resolveReviewThread: {

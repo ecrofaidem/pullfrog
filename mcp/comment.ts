@@ -4,6 +4,7 @@ import { getApiUrl } from "../utils/apiUrl.ts";
 import { buildPullfrogFooter, stripExistingFooter } from "../utils/buildPullfrogFooter.ts";
 import { log } from "../utils/cli.ts";
 import { fixDoubleEscapedString } from "../utils/fixDoubleEscapedString.ts";
+import { isPullfrog } from "../utils/isPullfrog.ts";
 import { patchWorkflowRunFields } from "../utils/patchWorkflowRunFields.ts";
 import { isCodexReview, issueReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
 import {
@@ -11,6 +12,7 @@ import {
   deleteProgressCommentApi,
   updateProgressComment,
 } from "../utils/progressComment.ts";
+import { assertNotReaderRun, assertOwnTarget, isReaderRun } from "./currentObject.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, tool } from "./shared.ts";
 
@@ -99,6 +101,7 @@ export function CreateCommentTool(ctx: ToolContext) {
       "For the current run's answer, progress, or plan use report_progress instead. Use this on the current target only when the task explicitly requests a standalone comment. Skip report_progress only when that current-target comment is the task's sole requested deliverable.",
     parameters: Comment,
     execute: execute(async ({ issueNumber, body, type: commentType }) => {
+      assertOwnTarget(ctx, issueNumber);
       body = await reviewPublicationBody(ctx, body, issueNumber);
       const bodyWithFooter = addFooter(ctx, body);
 
@@ -170,9 +173,11 @@ export function EditCommentTool(ctx: ToolContext) {
     description: "Edit a GitHub issue comment by its ID",
     parameters: EditComment,
     execute: execute(async ({ commentId, body }) => {
-      if (isCodexReview(ctx)) {
+      if (isReaderRun(ctx) || isCodexReview(ctx)) {
         const { data: comment } = await ctx.octokit.rest.issues.getComment({ owner: ctx.repo.owner, repo: ctx.repo.name, comment_id: commentId });
         const issueNumber = Number(comment.issue_url.split("/").pop());
+        assertOwnTarget(ctx, issueNumber);
+        if (!isPullfrog(comment.user?.login, comment.user?.type)) assertNotReaderRun(ctx, "edit someone else's comment");
         body = await reviewPublicationBody(ctx, body, issueNumber);
       }
       const bodyWithFooter = addFooter(ctx, body);
@@ -607,6 +612,7 @@ export function ReplyToReviewCommentTool(ctx: ToolContext) {
       "Call exactly ONCE per parent comment you address in AddressReviews mode — duplicate calls with the same body are a no-op. Keep replies extremely brief (1 sentence max).",
     parameters: ReplyToReviewComment,
     execute: execute(async ({ pull_number, comment_id, body }) => {
+      assertOwnTarget(ctx, pull_number);
       const bodyWithFooter = addFooter(ctx, body);
 
       // guard against duplicate reply submissions in the same session.

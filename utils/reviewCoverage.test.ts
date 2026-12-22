@@ -365,7 +365,7 @@ describe("review publication freshness", () => {
       ...context(), repo: { owner: "test", name: "repo" }, prApproveEnabled: true,
       payload: { version: "0.1.98", event: { issue_number: 1 } },
       octokit: {
-        graphql: vi.fn().mockResolvedValue({}),
+        graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } } } } }),
         rest: { pulls: {
           get: vi.fn().mockResolvedValue({ data: { head: { sha: moved ? "new-head" : reviewed, ref: "feature" }, base: { sha: "base", repo: { default_branch: "main" } }, state: "open", user: { login: "author" } } }),
           createReview, submitReview,
@@ -413,7 +413,7 @@ describe("review publication freshness", () => {
     const createWorkflowDispatch = vi.fn().mockResolvedValue({});
     const ctx = { ...context(), agentId, repo: { owner: "test", name: "repo" }, prApproveEnabled: true,
       payload: { version: "0.1.98", event: { issue_number: 1 } },
-      octokit: { graphql: vi.fn().mockResolvedValue({}), rest: {
+      octokit: { graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } } } } }), rest: {
         pulls: { get, createReview: vi.fn().mockResolvedValue({ data: { id: 9 } }), submitReview },
         actions: { createWorkflowDispatch },
       } },

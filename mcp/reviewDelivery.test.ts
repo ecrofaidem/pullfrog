@@ -22,7 +22,7 @@ function fixture() {
   const ctx = {
     repo: { owner: "owner", name: "test" }, toolState, prApproveEnabled: true,
     payload: { event: { issue_number: 1 } },
-    octokit: { rest: { pulls }, paginate, graphql: vi.fn().mockResolvedValue({}) },
+    octokit: { rest: { pulls }, paginate, graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } } } } }) },
   } as unknown as ToolContext;
   const tool = CreatePullRequestReviewTool(ctx);
   return { ctx, pulls, paginate, toolState, submit: (input: Parameters<typeof tool.execute>[0]) => tool.execute(input, {} as never) };
