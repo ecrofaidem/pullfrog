@@ -290,6 +290,7 @@ export interface ToolState {
    * see #1153.
    */
   workflowRunUnclaimed?: boolean | undefined;
+  finalizedCheckRunId?: number;
 }
 
 interface InitToolStateParams {

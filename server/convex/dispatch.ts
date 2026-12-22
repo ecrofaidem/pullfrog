@@ -373,6 +373,7 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
       : !issue.author || issue.author.endsWith("[bot]") ? "none" as const : role(issue.author),
   ]);
 
+  const version = await resolveActionVersion(ctx);
   const dispatchId = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   const kind = params.kind === "docs_update" ? "docs" : params.kind === "task" ? "task" : "review";
   const title = `${repo.handle}: ${kind} ${pr ? "" : "issue "}#${issue.number} · ${dispatchId}`;
@@ -394,7 +395,6 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
     }
   }
 
-  const version = await resolveActionVersion(ctx);
   const event = buildRunEvent({
     trigger: params.trigger,
     issueNumber: issue.number,
@@ -459,6 +459,48 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
 }
 
 // ── run lifecycle from workflow_run events ───────────────────────────────────
+
+export const reconcileCheck = internalAction({
+  args: { id: v.id("runs"), attempt: v.number(), retry: v.optional(v.number()) },
+  handler: async (ctx, { id, attempt, retry = 0 }): Promise<void> => {
+    const run = await ctx.runQuery(internal.runs.pendingCheck, { id, attempt });
+    if (!run) return;
+    const { owner, repo, checkRunId, githubRunId } = run;
+    try {
+      const installation = await findRepoInstallation(owner, repo);
+      if (!installation) return;
+      const { token } = await createInstallationToken(installation.id, {
+        repositories: [repo], permissions: { checks: "write", actions: "read" },
+      });
+      const check = await gh<{ name: string; head_sha: string; status: string } | null>(
+        `/repos/${owner}/${repo}/check-runs/${checkRunId}`, { token, tolerate: [404] });
+      if (!check || check.status === "completed" || check.name !== RUN_STATUS_CHECK_NAME ||
+          check.head_sha !== run.headSha) return;
+
+      let result = run.conclusion;
+      if (githubRunId) {
+        const current = await getWorkflowRun({ token, owner, repo, runId: githubRunId });
+        if (current && current.run_attempt > attempt) return;
+        if (current && (current.run_attempt !== attempt || current.status !== "completed")) {
+          throw new Error("Workflow attempt still active");
+        }
+        if (current?.conclusion) result = current.conclusion;
+      }
+      if (!await ctx.runQuery(internal.runs.pendingCheck, { id, attempt })) return;
+      const conclusion = result === "stale" || result === "timed_out" ? "timed_out"
+        : result === "cancelled" || result === "success" ? result : "failure";
+      await finalizeCheckRun({
+        token, owner, repo, checkRunId, conclusion,
+        summary: githubRunId
+          ? `[Workflow run](https://github.com/${owner}/${repo}/actions/runs/${githubRunId}/attempts/${attempt}) ended with ${conclusion}.`
+          : "No workflow completion was received for this dispatch.",
+      });
+    } catch (error) {
+      if (retry >= 3) throw error;
+      await ctx.scheduler.runAfter(10_000 * 6 ** retry, internal.dispatch.reconcileCheck, { id, attempt, retry: retry + 1 });
+    }
+  },
+});
 
 const DISPATCH_ID_RE = /· ([a-z0-9]{8})$/;
 

@@ -98,6 +98,7 @@ const patchableStrings = [
 const attributionKeys = ["codexAccountId", "codexAttempt", "quotaStartPercent"] as const;
 
 const patchableNumbers = [
+  "finalizedCheckRunId",
   "inputTokens",
   "outputTokens",
   "cacheReadTokens",
@@ -213,6 +214,9 @@ async function observe(ctx: MutationCtx, args: ObjectType<typeof observeArgs>): 
         });
       }
       if (attempt > previousAttempt) await clearAttribution(ctx, byDispatch._id, attempt, previousAttempt);
+      if (terminal && byDispatch.checkRunId && (!byDispatch.completedAt || attempt > previousAttempt)) {
+        await scheduleCheck(ctx, byDispatch._id);
+      }
       return byDispatch._id;
     }
     // a run we did not dispatch (manual workflow_dispatch from the Actions tab).
@@ -240,7 +244,7 @@ async function clearAttribution(ctx: MutationCtx, id: Id<"runs">, attempt: numbe
   if (!run || Number(run.codexAttempt ?? untagged) >= attempt) return;
   const {
     _id, _creationTime, codexAccountId, codexAttempt, quotaStartPercent, quotaEndPercent, codexSpeed, codexSubagents,
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, ...rest
+    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, ...rest
   } = run;
   await ctx.db.replace(_id, rest);
 }
@@ -340,6 +344,23 @@ async function applyPatch(
     });
 }
 
+async function scheduleCheck(ctx: MutationCtx, id: Id<"runs">) {
+  const run = await ctx.db.get(id);
+  if (!run?.checkRunId || run.finalizedCheckRunId === run.checkRunId) return;
+  await ctx.scheduler.runAfter(5000, internal.dispatch.reconcileCheck, { id, attempt: run.githubRunAttempt ?? 1 });
+}
+
+export const pendingCheck = internalQuery({
+  args: { id: v.id("runs"), attempt: v.number() },
+  handler: async (ctx, { id, attempt }) => {
+    const run = await ctx.db.get(id);
+    if (!run?.completedAt || !run.checkRunId || run.finalizedCheckRunId === run.checkRunId ||
+        (run.githubRunAttempt ?? 1) !== attempt || Number(run.codexAttempt ?? 1) > attempt) return null;
+    const { owner, repo, checkRunId, headSha, githubRunId, conclusion } = run;
+    return { owner, repo, checkRunId, headSha, githubRunId, conclusion };
+  },
+});
+
 export const markDispatchFailed = internalMutation({
   args: { id: v.id("runs"), error: v.string() },
   handler: async (ctx, args) => {
@@ -350,6 +371,7 @@ export const markDispatchFailed = internalMutation({
       completedAt: Date.now(),
     });
     await syncRunUsage(ctx, args.id);
+    await scheduleCheck(ctx, args.id);
   },
 });
 
@@ -397,6 +419,7 @@ export const sweepStale = internalMutation({
           completedAt: now,
         });
         await syncRunUsage(ctx, run._id);
+        if (run.checkRunId) await scheduleCheck(ctx, run._id);
         swept += 1;
       }
     }

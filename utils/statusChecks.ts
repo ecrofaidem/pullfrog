@@ -74,6 +74,7 @@ export async function reportStatusChecks(
   if (checkRunId !== undefined) {
     const seededSha = await finalizeRunStatusCheck({ ...runCheck, checkRunId })
       .then((sha) => {
+        ctx.toolState.finalizedCheckRunId = checkRunId;
         log.info(`» finalized ${RUN_STATUS_CHECK_NAME} check (${conclusion})`);
         return sha;
       })

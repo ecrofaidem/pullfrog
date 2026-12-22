@@ -831,6 +831,73 @@ describe("webhook ingestion", () => {
   });
 });
 
+describe("recovering interrupted check updates", () => {
+  const repo = { owner: "owner", repo: "repo" };
+  const dispatch = {
+    ...repo, dispatchId: "abcdef12", kind: "review", trigger: "pull_request_opened",
+    title: "title", prNumber: 42, headSha: "head", checkRunId: 10,
+  };
+  const event = {
+    ...repo, dispatchId: dispatch.dispatchId, githubRunId: 123, currentAttemptVerified: true,
+    githubRunAttempt: 1, title: dispatch.title, htmlUrl: "url", status: "cancelled" as const, conclusion: "cancelled",
+  };
+  const open = { name: "pullfrog", head_sha: "head", status: "in_progress" };
+  it.each(["success", "failure", "cancelled", "timed_out"])("repairs a stranded check on %s once", async conclusion => {
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.runs.recordDispatch, dispatch);
+    vi.mocked(github.gh).mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(open);
+    vi.mocked(github.getWorkflowRun).mockResolvedValueOnce({ ...workflow().workflow_run, status: "completed", conclusion });
+    const status = conclusion === "success" ? "completed" : conclusion === "cancelled" ? "cancelled" : "failed";
+    await t.mutation(internal.runs.observeWorkflowRun, { ...event, status, conclusion });
+    await t.mutation(internal.runs.observeWorkflowRun, { ...event, status, conclusion });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(github.gh).toHaveBeenCalledTimes(2);
+    expect(github.finalizeCheckRun).toHaveBeenCalledTimes(1);
+    expect(github.finalizeCheckRun).toHaveBeenCalledWith(expect.objectContaining({ checkRunId: 10, conclusion }));
+  });
+
+  it.each(["closed", "another SHA", "other check", "rerun", "attempt changed", "callback", "gone"])(
+    "preserves GitHub check state for %s", async kind => {
+      const t = convexTest(schema, modules);
+      await t.mutation(internal.runs.recordDispatch, dispatch);
+      vi.mocked(github.gh).mockResolvedValueOnce(kind === "gone" ? null : {
+        ...open, status: kind === "closed" ? "completed" : open.status,
+        head_sha: kind === "another SHA" ? "new" : open.head_sha,
+        name: kind === "other check" ? "pullfrog-approval" : open.name,
+      });
+      vi.mocked(github.getWorkflowRun).mockResolvedValueOnce({ ...workflow().workflow_run, run_attempt: 2, status: "queued" });
+      await t.mutation(internal.runs.observeWorkflowRun, event);
+      if (kind === "rerun") await t.mutation(internal.runs.observeWorkflowRun, { ...event, githubRunAttempt: 2, status: "queued" });
+      if (kind === "callback") await t.mutation(internal.runs.patchFromAction, {
+        ...repo, githubRunId: 123, fields: { finalizedCheckRunId: 10, runAttempt: 1 },
+      });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      if (kind === "callback" || kind === "rerun") expect(github.findRepoInstallation).not.toHaveBeenCalled();
+      expect(github.finalizeCheckRun).not.toHaveBeenCalled();
+    });
+
+  it("expires a dispatch when even its first lifecycle webhook never arrived", async () => {
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.repos.ensure, { owner: "owner", name: "repo" });
+    await t.mutation(internal.runs.recordDispatch, dispatch);
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    vi.mocked(github.gh).mockResolvedValueOnce(open);
+    expect(await t.mutation(internal.runs.sweepStale, {})).toEqual({ swept: 1 });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(github.finalizeCheckRun).toHaveBeenCalledWith(expect.objectContaining({ checkRunId: 10, conclusion: "timed_out" }));
+  });
+
+  it("does no recovery work when the action closed this check before the webhook", async () => {
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.runs.recordDispatch, dispatch);
+    await t.mutation(internal.runs.patchFromAction, {
+      ...repo, githubRunId: 123, fields: { finalizedCheckRunId: 10, runAttempt: 1 },
+    });
+    await t.mutation(internal.runs.observeWorkflowRun, event);
+    expect(await t.run(ctx => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+  });
+});
+
 describe("retention and run lifecycle", () => {
   it("does not bind another repository or another workflow to a dispatch with the same title", async () => {
     const t = convexTest(schema, modules);
