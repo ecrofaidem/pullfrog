@@ -6,13 +6,8 @@
  *   computer use, plugins, lifecycle hooks) are turned off in `config.toml`'s
  *   `[features]` table. shell goes through the MCP `shell` tool, which runs
  *   with a filtered, secret-free env.
- * - review runs get `multi_agent_v2` subagents (see `subagentSettings`). codex exposes
- *   no pre-tool hook carrying a subagent marker, so the mutating-MCP-tool gate
- *   the other two harnesses enforce (action/agents/subagentToolGates.ts) is
- *   replaced by instructions: spawning needs explicit authorization, which only
- *   the review prompt gives, and `CODEX_SUBAGENT_RULES` keeps subagents off
- *   checkout, checkpoint and publishing tools. `checkout_pr` refuses another
- *   PR mid-review as a backstop. v1 `multi_agent` stays off.
+ * - Review runs can delegate reads. The MCP server checks Codex thread
+ *   metadata before running any tool marked as mutating.
  * - the sandbox stays ON (`approval_policy = "never"` rather than
  *   `--dangerously-bypass-approvals-and-sandbox`), so the native `apply_patch`
  *   tool is confined to the workspace even if the agent ignores instructions.
@@ -43,6 +38,7 @@ import { getModelProvider, getProviderGatewayUrl, stripProviderPrefix } from "..
 import { recordTokens, setSubagentReader } from "../utils/runStats.ts";
 import { AGENT_ACTIVITY_TIMEOUT_MS, getIdleMs, markActivity } from "../utils/activity.ts";
 import { log } from "../utils/cli.ts";
+import { LOCAL_TOKEN_ENV } from "../utils/localAuth.ts";
 import { installCodexHome } from "../utils/codexHome.ts";
 import type { OAuthWriteback } from "../utils/codexRefreshDetect.ts";
 import type { ToolState } from "../toolState.ts";
@@ -159,7 +155,7 @@ const CODEX_DISABLED_FEATURES = [
 ] as const;
 
 /** exec surfaces gated on `payload.shell` rather than always-off. */
-const CODEX_SHELL_FEATURES = ["shell_tool", "unified_exec", "unified_exec_tty"] as const;
+const CODEX_SHELL_FEATURES = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot"] as const;
 
 function tomlBool(entries: readonly string[], value: boolean): string {
   return entries.map((name) => `${name} = ${value}`).join("\n");
@@ -289,6 +285,8 @@ function securityOverrideFlags(params: {
     // learnings to whoever it names.
     "-c",
     `mcp_servers.${pullfrogMcpName}.url=${JSON.stringify(params.mcpServerUrl)}`,
+    "-c",
+    `mcp_servers.${pullfrogMcpName}.bearer_token_env_var=${JSON.stringify(LOCAL_TOKEN_ENV)}`,
     "-c",
     `mcp_servers.${pullfrogMcpName}.${APPROVAL_MODE_KEY}=${JSON.stringify("approve")}`,
     "-c",
@@ -558,6 +556,7 @@ function writeCodexConfig(params: {
     "",
     `[mcp_servers.${pullfrogMcpName}]`,
     `url = ${JSON.stringify(params.ctx.mcpServerUrl)}`,
+    `bearer_token_env_var = ${JSON.stringify(LOCAL_TOKEN_ENV)}`,
     // codex's default MCP approval mode PROMPTS for anything it can't read as
     // read-only, and a `codex exec` run has nobody to answer — the call comes
     // back "user cancelled MCP tool call" and the agent silently accomplishes
@@ -1144,6 +1143,7 @@ export const codex = agent({
     const baseEnv = ctx.payload.shell === "enabled" ? process.env : filterEnv();
     const env: NodeJS.ProcessEnv = {
       ...baseEnv,
+      [LOCAL_TOKEN_ENV]: ctx.mcpToken,
       // Skills use HOME/.agents; credentials remain at the explicit CODEX_HOME.
       HOME: ctx.tmpdir,
       CODEX_HOME: codexHome,

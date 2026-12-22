@@ -160,6 +160,7 @@ export interface AgentRunContext {
   /** FORK: the limits on Codex review subagents, from the repo's `codex.subagents.*` settings and the PR's size. */
   reviewSubagents?: ReviewSubagentLimits | undefined;
   mcpServerUrl: string;
+  mcpToken: string;
   tmpdir: string;
   /** harness-owned secret paths that agent filesystem tools must never read. */
   secretDenyPaths?: string[] | undefined;

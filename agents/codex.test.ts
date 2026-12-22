@@ -40,16 +40,20 @@ it.each([
   mocks.spawn.mockResolvedValue({ exitCode: 0 });
   const ctx = {
     payload: { event: { trigger }, push, shell: "restricted" },
-    tmpdir: dir, mcpServerUrl: "http://localhost:9999/mcp", instructions: { full: "Update documentation" },
+    mcpToken: "fixture-local-token", tmpdir: dir, mcpServerUrl: "http://localhost:9999/mcp", instructions: { full: "Update documentation" },
     toolState: {}, apiToken: "", subagentDeniedTools: [], resolvedModel: model,
   } as unknown as AgentRunContext;
   await codex.run(ctx);
   const config = readFileSync(join(dir, ".codex", "config.toml"), "utf8");
   expect(config).toContain(`sandbox_mode = "${sandbox}"`);
   expect(config).toContain('approval_policy = "never"');
+  expect(config).toContain('bearer_token_env_var = "PULLFROG_MCP_TOKEN"');
+  expect(config).not.toContain(ctx.mcpToken);
   if (model) expect(config).toContain('model = "gpt-6.2-sol"');
   expect(mocks.spawn).toHaveBeenCalledTimes(2);
-  for (const [{ args }] of mocks.spawn.mock.calls) {
+  for (const [{ args, env }] of mocks.spawn.mock.calls) {
+    expect(env.PULLFROG_MCP_TOKEN).toBe(ctx.mcpToken);
+    expect(args.join(" ")).not.toContain(ctx.mcpToken);
     expect(args).toContain(`sandbox_mode="${sandbox}"`);
     expect(args).toContain("features.shell_tool=false");
     if (model) expect(args).toContain('model="gpt-6.2-sol"');

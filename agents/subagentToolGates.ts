@@ -20,7 +20,8 @@
  * make review impossible, and their mutations are gated by command-arg
  * validation plus the reviewer system prompt (`action/agents/reviewer.ts`).
  *
- * The gate is enforced at two pre-tool hooks, each fed this derived list:
+ * Codex checks the registered tools at the MCP server (mcp/codexSubagentGate.ts).
+ * The other harnesses use pre-tool hooks fed this derived list:
  *   - opencode: `tool.execute.before` (action/agents/opencodePlugin.ts)
  *   - claude:   `PreToolUse` settings hook (action/agents/claudePretoolGate.ts)
  * Names are the canonical bare form (the FastMCP tool `name`). Each runtime

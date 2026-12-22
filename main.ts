@@ -12,6 +12,7 @@ import { startInstallation } from "./mcp/dependencies.ts";
 import { startMcpHttpServer, type ToolContext } from "./mcp/server.ts";
 import { getSandboxMethod } from "./mcp/shell.ts";
 import { computeModes } from "./modes.ts";
+import { isReviewRun } from "./utils/codexSpeed.ts";
 import { reviewSubagentsForRun } from "./utils/reviewSubagents.ts";
 import { DOCS_MODE, DOCS_OUTPUT_SCHEMA, prepareDocsUpdate, finishDocsUpdate, type DocsUpdateState } from "./utils/docsUpdate.ts";
 import { getModelProvider } from "./models.ts";
@@ -702,6 +703,7 @@ export async function main(): Promise<MainResult> {
     // mcpServerUrl and tmpdir are set after server starts
     toolContext = {
       agentId,
+      codexSubagents: reviewSubagents.max > 0 && isReviewRun(payload),
       repo: runContext.repo,
       payload,
       octokit,
@@ -992,6 +994,7 @@ export async function main(): Promise<MainResult> {
       codexSpeedFallbackBelow: runContext.repoSettings.codexSpeedFallbackBelow, // FORK: weekly-limit speed cap
       reviewSubagents, // FORK: codex review subagent limits
       mcpServerUrl: mcpHttpServer.url,
+      mcpToken: mcpHttpServer.token,
       tmpdir,
       subagentDeniedTools,
       // PULLFROG_DATA_DIR (/var/lib/pullfrog) holds codex auth.json + any

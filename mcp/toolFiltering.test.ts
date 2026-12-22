@@ -4,6 +4,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { type } from "arktype";
 import { FastMCP } from "fastmcp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { initToolState } from "../toolState.ts";
+import { startMcpHttpServer, type ToolContext } from "./server.ts";
+import { CODEX_SUBAGENT_REFUSAL } from "./codexSubagentGate.ts";
 import { execute, tool } from "./shared.ts";
 
 function getRandomPort(): Promise<number> {
@@ -18,8 +21,8 @@ function getRandomPort(): Promise<number> {
   });
 }
 
-async function connectMcpClient(url: string): Promise<Client> {
-  const transport = new StreamableHTTPClientTransport(new URL(url));
+async function connectMcpClient(url: string, token?: string): Promise<Client> {
+  const transport = new StreamableHTTPClientTransport(new URL(url), token ? { requestInit: { headers: { authorization: `Bearer ${token}` } } } : {});
   const client = new Client({ name: "test-client", version: "0.0.1" });
   // @ts-expect-error — exactOptionalPropertyTypes mismatch: SDK Transport.sessionId?: string vs StreamableHTTPClientTransport getter returning string | undefined
   await client.connect(transport);
@@ -82,4 +85,34 @@ describe("MCP server tool registration - integration", () => {
     expect(names).toContain("set_output");
     expect(names.length).toBe(6);
   });
+});
+
+it("authenticates MCP sessions and reserves registered writes for the Codex lead", async () => {
+  const dir = process.cwd();
+  const state = initToolState({ owner: "o", name: "r", dir, progressComment: undefined });
+  await using server = await startMcpHttpServer({
+    agentId: "codex", codexSubagents: true, toolState: state, tmpdir: dir, modes: [],
+    payload: { type: "review", event: { trigger: "unknown" }, shell: "disabled" },
+    repo: { owner: "o", name: "r", data: { default_branch: "main" } }, secretDenyPaths: [],
+  } as unknown as ToolContext);
+  const denied = await fetch(server.url, { headers: { accept: "text/event-stream" } });
+  expect(denied.status).toBe(401);
+  const client = await connectMcpClient(server.url, server.token);
+  try {
+    const child = { "x-codex-turn-metadata": { thread_source: "subagent", parent_thread_id: "root" } };
+    const write = { name: "set_output", arguments: { value: "published" } };
+    for (const meta of [child, {}, { "x-codex-turn-metadata": { parent_thread_id: "root" } }]) {
+      const result = await client.callTool({ ...write, _meta: meta });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(CODEX_SUBAGENT_REFUSAL);
+    }
+    expect(state.output).toBeUndefined();
+    const read = await client.callTool({ name: "read_file", arguments: { path: "package.json" }, _meta: child });
+    expect(JSON.stringify(read.content)).toContain("pullfrog");
+    const result = await client.callTool({ ...write, _meta: { "x-codex-turn-metadata": { thread_id: "root" } } });
+    expect(result.isError).toBeFalsy();
+    expect(state.output).toBe("published");
+  } finally {
+    await client.close();
+  }
 });

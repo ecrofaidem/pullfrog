@@ -2,7 +2,9 @@
 import "./arkConfig.ts";
 import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { FastMCP, type Tool } from "fastmcp";
+import { FastMCP } from "fastmcp";
+import { gateCodexSubagents } from "./codexSubagentGate.ts";
+import { isAuthorized, newLocalToken, type McpEndpoint } from "../utils/localAuth.ts";
 import { type AgentId, hasSimilarIssues, pullfrogMcpName, type XrepoConfig } from "../external.ts";
 import type { Mode } from "../modes.ts";
 import type { ToolState } from "../toolState.ts";
@@ -60,6 +62,7 @@ import { CheckoutRepoTool, ListReposTool } from "./xrepo.ts";
 
 export interface ToolContext {
   agentId: AgentId;
+  codexSubagents?: boolean;
   repo: RunContextData["repo"];
   payload: ResolvedPayload;
   octokit: OctokitWithPlugins;
@@ -249,19 +252,27 @@ export function buildOrchestratorTools(
     : tools;
 }
 
-type McpStartResult = {
+type McpStartResult = McpEndpoint & {
   server: FastMCP;
-  url: string;
   port: number;
 };
 
 async function tryStartMcpServer(
   ctx: ToolContext,
-  tools: Tool<any, any>[],
+  tools: PullfrogTool[],
   port: number
 ): Promise<McpStartResult | null> {
-  const server = new FastMCP({ name: pullfrogMcpName, version: "0.0.1" });
+  const token = newLocalToken();
+  const server = new FastMCP({
+    name: pullfrogMcpName,
+    version: "0.0.1",
+    authenticate: async (request) => isAuthorized(request, token) ? {} : undefined,
+  });
   addTools(ctx, server, tools);
+  if (ctx.agentId === "codex" && ctx.codexSubagents) {
+    const mutating = new Set(tools.filter((tool) => tool.mutates).map((tool) => tool.name));
+    gateCodexSubagents({ server, mutating });
+  }
 
   try {
     await server.start({
@@ -273,7 +284,7 @@ async function tryStartMcpServer(
       },
     });
     const url = `http://${mcpHost}:${port}${mcpEndpoint}`;
-    return { server, url, port };
+    return { server, url, port, token };
   } catch (error) {
     if (!isAddressInUse(error)) {
       throw error;
@@ -287,7 +298,7 @@ async function tryStartMcpServer(
   }
 }
 
-async function selectMcpPort(ctx: ToolContext, tools: Tool<any, any>[]): Promise<McpStartResult> {
+async function selectMcpPort(ctx: ToolContext, tools: PullfrogTool[]): Promise<McpStartResult> {
   let lastError: unknown = null;
 
   const requestedPort = readEnvPort();
@@ -363,13 +374,14 @@ type McpHttpServerOptions = {
 export async function startMcpHttpServer(
   ctx: ToolContext,
   options?: McpHttpServerOptions
-): Promise<{ url: string; toolNames: string[]; [Symbol.asyncDispose]: () => Promise<void> }> {
+): Promise<McpEndpoint & { toolNames: string[]; [Symbol.asyncDispose]: () => Promise<void> }> {
   const tools = buildOrchestratorTools(ctx, options?.outputSchema);
   const startResult = await selectMcpPort(ctx, tools);
 
   let disposed = false;
   return {
     url: startResult.url,
+    token: startResult.token,
     // the names actually registered, handed back so the prompt can be checked
     // against them rather than against a second derivation. see
     // assertPromptToolRefs.
