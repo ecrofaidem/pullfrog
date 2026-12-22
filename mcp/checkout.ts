@@ -846,6 +846,12 @@ export function CheckoutPrTool(ctx: ToolContext) {
       primary.reviewCoverage = undefined;
       throw new Error("PR revision changed while the diff was fetched; retry checkout_pr");
     }
+    const { additions, deletions } = latest.data;
+    if (Number.isSafeInteger(additions) && Number.isSafeInteger(deletions) && additions >= 0 && deletions >= 0) {
+      primary.checkoutSize = { sha: checkoutSha, lines: additions + deletions };
+    } else {
+      delete primary.checkoutSize;
+    }
     const unifiedDiffPath = join(tempDir, `pr-${pull_number}-${headShort}-unified.diff`);
     writeUnifiedPrDiff({
       cwd: process.cwd(),

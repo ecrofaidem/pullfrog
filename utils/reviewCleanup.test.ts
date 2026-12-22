@@ -13,6 +13,7 @@ it.each(["published", "skipped", "failed", "different revision", "different PR"]
     const toolState = initToolState({ owner: "team", name: "app", dir: ".", progressComment: undefined });
     toolState.selectedMode = "IncrementalReview";
     Object.assign(primaryRepoState(toolState), { checkoutSha: sha, issueNumber: result === "different PR" ? 9 : 8 });
+    primaryRepoState(toolState).checkoutSize = { sha: result === "skipped" ? "older" : sha, lines: 14 };
     const get = vi.fn();
     const ctx = {
       toolState, payload: { serverManagedReviews: true, event: { issue_number: 8, is_pr: true } },
@@ -23,7 +24,7 @@ it.each(["published", "skipped", "failed", "different revision", "different PR"]
     if (result === "different revision") toolState.noReviewNeededSha = "b".repeat(40);
     await postReviewCleanup(ctx);
     expect(get).not.toHaveBeenCalled();
-    if (result === "published") expect(patch).toHaveBeenCalledWith(ctx, { reviewNodeId: "node", reviewedCommitSha: sha });
+    if (result === "published") expect(patch).toHaveBeenCalledWith(ctx, { reviewNodeId: "node", reviewedCommitSha: sha, reviewedLines: 14 });
     else if (result === "skipped") expect(patch).toHaveBeenCalledWith(ctx, { reviewSkipped: true, reviewedCommitSha: sha });
     else expect(patch).not.toHaveBeenCalled();
   },

@@ -48,6 +48,7 @@ const STRING_KEYS = [
  */
 const NUMBER_KEYS = [
   "finalizedCheckRunId",
+  "reviewedLines",
   "inputTokens",
   "outputTokens",
   "cacheReadTokens",
@@ -60,6 +61,7 @@ const NUMBER_KEYS = [
 /** checks beyond finite and non-negative; a failing value is dropped, not sent. */
 const NUMBER_CHECKS: Partial<Record<(typeof NUMBER_KEYS)[number], (value: number) => boolean>> = {
   finalizedCheckRunId: Number.isSafeInteger,
+  reviewedLines: Number.isSafeInteger,
   codexSubagents: Number.isInteger,
   quotaEndPercent: (value) => value <= 100,
 };

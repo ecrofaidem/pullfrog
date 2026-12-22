@@ -104,17 +104,17 @@ describe("patchWorkflowRunFields", () => {
   };
 
   it("sends the Codex run fields when set", async () => {
-    expect(await sent({ codexSpeed: "fast", codexSubagents: 3, quotaEndPercent: 41.5 })).toMatchObject({
-      codexSpeed: "fast", codexSubagents: 3, quotaEndPercent: 41.5,
+    expect(await sent({ codexSpeed: "fast", codexSubagents: 3, reviewedLines: 75, quotaEndPercent: 41.5 })).toMatchObject({
+      codexSpeed: "fast", codexSubagents: 3, reviewedLines: 75, quotaEndPercent: 41.5,
     });
     // zero is a real count and a real quota reading, not "not reported"
     expect(await sent({ codexSubagents: 0, quotaEndPercent: 0 })).toMatchObject({ codexSubagents: 0, quotaEndPercent: 0 });
   });
 
   it("drops absent or invalid Codex run fields", async () => {
-    const body = await sent({ model: "gpt", codexSpeed: "", codexSubagents: 2.5, quotaEndPercent: 101 });
+    const body = await sent({ model: "gpt", codexSpeed: "", codexSubagents: 2.5, reviewedLines: 1.5, quotaEndPercent: 101 });
     expect(body).toMatchObject({ model: "gpt" });
-    for (const key of ["codexSpeed", "codexSubagents", "quotaEndPercent"]) expect(body).not.toHaveProperty(key);
+    for (const key of ["codexSpeed", "codexSubagents", "reviewedLines", "quotaEndPercent"]) expect(body).not.toHaveProperty(key);
     expect(await sent({ codexSubagents: -1, quotaEndPercent: Number.NaN })).toBeUndefined();
   });
 });

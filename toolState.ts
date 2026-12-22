@@ -79,6 +79,7 @@ export interface RepoToolState {
   issueNumber?: number;
   // PR HEAD sha at checkout time — used to detect new commits pushed during a review
   checkoutSha?: string;
+  checkoutSize?: { sha: string; lines: number };
   // commentable lines per file at checkoutSha — captured during checkout_pr so
   // review-time inline-comment validation matches the diff GitHub will anchor
   // to (commit_id=checkoutSha). without this, a PR update between checkout and

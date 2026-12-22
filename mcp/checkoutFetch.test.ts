@@ -79,7 +79,7 @@ function fixture() {
   const primary = primaryRepoState(toolState);
   primary.beforeSha = before;
   const pr = { data: {
-    number: 7, state: "open", head: { sha: head, ref: "feature", repo: { full_name: "o/r" } },
+    number: 7, state: "open", additions: 1, deletions: 1, head: { sha: head, ref: "feature", repo: { full_name: "o/r" } },
     base: { sha: base, ref: "main", repo: { full_name: "o/r" } }, maintainer_can_modify: true,
   } };
   const pulls = { get: vi.fn().mockResolvedValue(pr), listFiles: vi.fn(), listReviews: vi.fn() };
@@ -102,6 +102,7 @@ it("checks out the API head despite a stale pull ref, and narrows shallow fetche
   const result = await checkout();
   expect(result, JSON.stringify(result)).not.toHaveProperty("isError", true);
   expect(primary.checkoutSha).toBe(head);
+  expect(primary.checkoutSize).toEqual({ sha: head, lines: 2 });
   expect(git(work, "rev-parse", "HEAD")).toBe(head);
   expect(git(work, "branch", "--show-current")).toBe("pr-7");
   expect(git(work, "merge-base", "origin/main", "HEAD")).toBe(base);
@@ -151,4 +152,5 @@ it("waits for a background install to restore tracked files and coalesces concur
   expect(first).toEqual(second);
   expect(pulls.get).toHaveBeenCalledTimes(2);
   expect(primary.checkoutSha).toBe(head);
+  expect(primary.checkoutSize).toEqual({ sha: head, lines: 2 });
 });

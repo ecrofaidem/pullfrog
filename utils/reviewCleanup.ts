@@ -32,6 +32,7 @@ export async function postReviewCleanup(ctx: ToolContext): Promise<void> {
   await patchWorkflowRunFields(ctx, {
     ...(review ? { reviewNodeId: review.nodeId } : { reviewSkipped: true }),
     ...(reviewedCommitSha ? { reviewedCommitSha } : {}),
+    ...(primary.checkoutSize && primary.checkoutSize.sha === reviewedCommitSha ? { reviewedLines: primary.checkoutSize.lines } : {}),
   });
   if (reviewedCommitSha && !ctx.payload.serverManagedReviews) {
     await dispatchFollowUpReReview(ctx, reviewedCommitSha).catch(error => {
