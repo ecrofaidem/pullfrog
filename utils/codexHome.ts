@@ -49,7 +49,7 @@
 // See [wiki/codex-auth.md] for the full data-flow picture.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { log } from "./cli.ts";
@@ -57,6 +57,7 @@ import { parseCodexAccessAuth } from "./codexAccessAuth.ts";
 import { type CodexAuthBody, parseCodexAuthBody } from "./codexOAuth.ts";
 import { decodeJwtExpMs } from "./oauthShared.ts";
 import { SUBSCRIPTION_DATA_DIR_STATE } from "./oauthWriteback.ts";
+import { trustedBinary } from "./sandbox.ts";
 import { maskSecret, saveSecretState } from "./secretCommands.ts";
 import { parseXaiAuthBody, type XaiAuthBody } from "./xaiOAuth.ts";
 
@@ -386,27 +387,35 @@ function resolveDataHome(): string | null {
   return dataHome;
 }
 
-function bootstrapPullfrogDataDir(): string | null {
-  const user = userInfo().username;
-  // `id -gn $user` resolves the user's primary group name correctly even on
-  // self-hosted images where the group isn't `<user>:<user>` (e.g., `runner`
-  // belongs to `runner`, but a self-hosted setup might use `users`, `docker`,
-  // or a project-specific gid). avoids the brittle "group has same name as
-  // user" assumption.
-  let primaryGroup: string;
-  try {
-    primaryGroup = execFileSync("id", ["-gn", user], { stdio: "pipe", encoding: "utf-8" }).trim();
-  } catch {
-    primaryGroup = user;
+export function createSubscriptionRunDir(parent: string): string {
+  const me = userInfo();
+  const sudo = (...args: string[]) =>
+    execFileSync(trustedBinary("sudo"), ["-n", ...args, parent], { stdio: "pipe" });
+  if (!existsSync(parent)) sudo("mkdir", "-p");
+  const stat = lstatSync(parent);
+  if (!stat.isDirectory()) throw new Error(`${parent} must be a directory`);
+  let shared = stat.uid === 0 && (stat.mode & 0o7777) === 0o1733;
+  if (!shared && stat.uid === 0 && process.env.RUNNER_ENVIRONMENT === "self-hosted") {
+    try {
+      sudo("chmod", "1733");
+      shared = true;
+    } catch {}
   }
-  // `-n` (non-interactive) makes sudo fail-fast on locked-down runners
-  // instead of prompting and timing out.
+  if (!shared) {
+    if (stat.uid !== 0 && stat.uid !== me.uid) throw new Error(`${parent} belongs to another runner user`);
+    if (stat.uid !== me.uid) {
+      const group = execFileSync(trustedBinary("id"), ["-gn", me.username], { encoding: "utf8" }).trim();
+      sudo("chown", `${me.username}:${group}`);
+    }
+    chmodSync(parent, 0o700);
+  }
+  return mkdtempSync(join(parent, "run-"));
+}
+
+function bootstrapPullfrogDataDir(): string | null {
+  let runDir: string;
   try {
-    execFileSync("sudo", ["-n", "mkdir", "-p", PULLFROG_DATA_DIR], { stdio: "pipe" });
-    execFileSync("sudo", ["-n", "chown", `${user}:${primaryGroup}`, PULLFROG_DATA_DIR], {
-      stdio: "pipe",
-    });
-    execFileSync("sudo", ["-n", "chmod", "700", PULLFROG_DATA_DIR], { stdio: "pipe" });
+    runDir = createSubscriptionRunDir(PULLFROG_DATA_DIR);
   } catch (err) {
     log.warning(
       `» subscription auth skipped: could not create ${PULLFROG_DATA_DIR} (${err instanceof Error ? err.message : String(err)}). ` +
@@ -423,7 +432,6 @@ function bootstrapPullfrogDataDir(): string | null {
   // one per run: concurrent runs on a self-hosted host shared opencode's SQLite db and
   // the codex CLI's home here (#1475). the post hook removes it after the writeback; a
   // GitHub-hosted VM is discarded anyway, so it skips that post-step npm bootstrap.
-  const runDir = mkdtempSync(join(PULLFROG_DATA_DIR, "run-"));
   // not a credential: this is just the one state writer the secret-command guard allows.
   if (process.env.RUNNER_ENVIRONMENT !== "github-hosted") {
     saveSecretState(SUBSCRIPTION_DATA_DIR_STATE, runDir);
