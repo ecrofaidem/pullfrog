@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import * as codexHome from "./codexHome.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveAgent, resolveModel } from "./agent.ts";
 import { cleanupVertexCredentials, materializeVertexCredentials } from "./vertex.ts";
 
@@ -170,7 +171,26 @@ describe("resolveModel", () => {
 });
 
 describe("materializeVertexCredentials", () => {
+  it("uses the sandbox-hidden run directory for Vertex in CI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vertex-test-"));
+    const create = vi.spyOn(codexHome, "createSubscriptionRunDir").mockReturnValue(dir);
+    process.env.CI = "true";
+    process.env.VERTEX_MODEL_ID = "fixture";
+    process.env.VERTEX_SERVICE_ACCOUNT_JSON = "{}";
+    try {
+      const credentials = materializeVertexCredentials({ model: "fixture" });
+      expect(create).toHaveBeenCalledWith(codexHome.PULLFROG_DATA_DIR);
+      expect(credentials?.secretDir).toBe(dir);
+      cleanupVertexCredentials(credentials);
+      expect(() => statSync(dir)).toThrow();
+    } finally {
+      create.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("writes service-account JSON outside tmpdir and defaults project from project_id", () => {
+    process.env.CI = "false";
     const dir = mkdtempSync(join(tmpdir(), "vertex-creds-test-"));
     process.env.VERTEX_MODEL_ID = "claude-opus-4-1@20250805";
     process.env.PULLFROG_SECRET_HOME = dir;

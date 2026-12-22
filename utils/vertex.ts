@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { VERTEX_MODEL_ID_ENV } from "../models.ts";
+import { createSubscriptionRunDir, PULLFROG_DATA_DIR } from "./codexHome.ts";
 import { maskSecret } from "./secretCommands.ts";
 
 export const VERTEX_SERVICE_ACCOUNT_JSON_ENV = "VERTEX_SERVICE_ACCOUNT_JSON";
@@ -42,6 +43,7 @@ export function readProjectIdFromVertexServiceAccountJson(): string | undefined 
 }
 
 function createSecretDir(): string {
+  if (process.env.CI === "true") return createSubscriptionRunDir(PULLFROG_DATA_DIR);
   const base = process.env.PULLFROG_SECRET_HOME || process.env.HOME || homedir();
   const secretDir = join(base, ".pullfrog", "secrets", randomUUID());
   mkdirSync(secretDir, { recursive: true, mode: 0o700 });
@@ -59,7 +61,12 @@ export function materializeVertexCredentials(params: {
 
   const secretDir = createSecretDir();
   const credentialsPath = join(secretDir, "vertex-sa.json");
-  writeFileSync(credentialsPath, blob, { mode: 0o600 });
+  try {
+    writeFileSync(credentialsPath, blob, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    rmSync(secretDir, { recursive: true, force: true });
+    throw error;
+  }
   process.env[GOOGLE_APPLICATION_CREDENTIALS_ENV] = credentialsPath;
 
   const projectId = readProjectIdFromVertexServiceAccountJson();

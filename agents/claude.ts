@@ -148,7 +148,7 @@ function writeMcpConfig(ctx: AgentRunContext): string {
     JSON.stringify({
       mcpServers: {
         [pullfrogMcpName]: {
-          type: "http", url: ctx.mcpServerUrl,
+          type: "http", url: ctx.mcpServerUrl, timeout: 660_000,
           headers: { Authorization: `Bearer \${${LOCAL_TOKEN_ENV}}` },
         },
       },

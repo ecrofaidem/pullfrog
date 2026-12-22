@@ -75,6 +75,7 @@ import {
 } from "../utils/activity.ts";
 import type { AgentDiagnostic } from "../utils/agentHangReport.ts";
 import { formatJsonValue, log } from "../utils/cli.ts";
+import { openCodeServerAuth } from "../utils/localAuth.ts";
 import { NPM_BOUNDED_CONFIG } from "../utils/install.ts";
 import { installCodexAuth, installXaiAuth } from "../utils/codexHome.ts";
 import type { OAuthWriteback } from "../utils/codexRefreshDetect.ts";
@@ -302,7 +303,7 @@ function bootOpencodeServer(params: {
       buffer += text;
       if (!resolved) {
         const match = buffer.match(/opencode server listening on (https?:\/\/[^\s]+)/);
-        if (match?.[1]) {
+        if (match?.[1] && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(match[1])) {
           resolved = true;
           log.info(`» opencode server up: ${match[1]}`);
           resolve({ baseUrl: match[1], proc, close, recentStderr, exitCause: () => exitCause });
@@ -343,7 +344,6 @@ function bootOpencodeServer(params: {
       }
     });
 
-    // safety: if the listening line never arrives, bail after 30s.
     const bootTimeout = setTimeout(() => {
       if (!resolved) {
         resolved = true;
@@ -351,11 +351,11 @@ function bootOpencodeServer(params: {
         void close();
         reject(
           new Error(
-            `timed out after 30s waiting for opencode serve to bind${tail ? `\n${tail}` : ""}`
+            `timed out after 120s waiting for opencode serve to bind${tail ? `\n${tail}` : ""}`
           )
         );
       }
-    }, 30_000);
+    }, 120_000);
     bootTimeout.unref?.();
   });
 }
@@ -1325,10 +1325,12 @@ export const opencode = agent({
     // does the same per-request via the x-opencode-directory header, but we
     // also pass PWD on the spawn env so any in-server tool that re-resolves
     // cwd locally lands in repoDir.
+    const auth = openCodeServerAuth();
     const env: NodeJS.ProcessEnv = {
-      ...NPM_BOUNDED_CONFIG,
       ...process.env,
+      ...NPM_BOUNDED_CONFIG,
       ...homeEnv,
+      ...auth.env,
       PWD: repoDir,
       OPENCODE_CONFIG_CONTENT: buildSecurityConfig(ctx, model),
       OPENCODE_PERMISSION: permissionOverride,
@@ -1385,7 +1387,7 @@ export const opencode = agent({
     // refused for the rest of the run (#1133). the binary exposes no
     // project-plugin-root override, so snapshot here and restore below.
     const preBootDirty = dirtyTrackedPaths();
-    const server = await bootOpencodeServer({ cliPath, env, cwd: repoDir });
+    let server = await bootOpencodeServer({ cliPath, env, cwd: repoDir });
     // the SDK's bundled fetch tries to disable per-request timeouts via the
     // bun-only `req.timeout = false` no-op, which does nothing under node/undici
     // — so undici's default 300s headers/body timeout aborts any turn that
@@ -1412,17 +1414,35 @@ export const opencode = agent({
       });
     };
     try {
-      const client = createOpencodeClient({
-        baseUrl: server.baseUrl,
-        directory: repoDir,
-        fetch: fetchWithoutTimeout,
-      });
-
-      const sessionResp = await client.session.create({ title: "Pullfrog" });
-      // config and plugins load lazily during instance bootstrap — on the first
-      // request, not at spawn — so this is the earliest point the startup writes
-      // above have all landed, and it is still ahead of the first agent turn.
-      restoreDirtiedSince({ before: preBootDirty, actor: "agent startup" });
+      const makeClient = () =>
+        createOpencodeClient({
+          baseUrl: server.baseUrl,
+          headers: auth.headers,
+          directory: repoDir,
+          fetch: fetchWithoutTimeout,
+        });
+      let client = makeClient();
+      const start = async () => {
+        for (let attempt = 1; ; attempt++) {
+          const signal = AbortSignal.timeout(180_000);
+          try {
+            const response = await client.session.create({ title: "Pullfrog" }, { signal });
+            if (!signal.aborted) return response;
+          } catch (error) {
+            if (!signal.aborted) throw error;
+          } finally {
+            restoreDirtiedSince({ before: preBootDirty, actor: "agent startup" });
+          }
+          if (attempt === 2) {
+            throw new Error(withServerStderr("OpenCode startup timed out twice", server.recentStderr));
+          }
+          log.warning("» OpenCode startup timed out, retrying on a fresh server");
+          await server.close();
+          server = await bootOpencodeServer({ cliPath, env, cwd: repoDir });
+          client = makeClient();
+        }
+      };
+      const sessionResp = await start();
       if (sessionResp.error || !sessionResp.data) {
         const msg = sessionResp.error
           ? formatPromptError(sessionResp.error)

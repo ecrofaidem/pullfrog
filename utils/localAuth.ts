@@ -15,6 +15,17 @@ export function newLocalToken(): string {
   return token;
 }
 
+export function openCodeServerAuth() {
+  const username = "opencode";
+  const password = newLocalToken();
+  const authorization = `Basic ${btoa(`${username}:${password}`)}`;
+  maskSecret(authorization);
+  return {
+    env: { OPENCODE_SERVER_USERNAME: username, OPENCODE_SERVER_PASSWORD: password },
+    headers: { authorization },
+  };
+}
+
 export function isAuthorized(request: IncomingMessage, token: string): boolean {
   return request.headers.authorization === `Bearer ${token}`;
 }
