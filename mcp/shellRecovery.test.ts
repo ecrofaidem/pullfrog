@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatShellResult, runSandboxed } from "./shell.ts";
+import { formatShellResult, killBackgroundProcesses, runSandboxed } from "./shell.ts";
 
 describe("shell recovery guidance", () => {
   let temporary: string;
@@ -35,4 +37,25 @@ describe("shell recovery guidance", () => {
     expect(formatShellResult({ output: "Error: Cannot find module 'vitest'", exitCode: 1, timedOut: false }).recovery?.kind).toBe("missing_dependencies");
     expect(formatShellResult({ output: "", exitCode: 143, timedOut: true }).recovery?.kind).toBe("timeout");
   });
+});
+
+it.runIf(process.platform === "linux")("stops a background command even if its child starts another session", async () => {
+  const parent = spawn("bash", ["-c", "setsid bash -c 'echo $$; exec sleep 60' & wait"], {
+    detached: true, stdio: ["ignore", "pipe", "ignore"],
+  });
+  const [line] = await once(parent.stdout, "data");
+  const child = Number(String(line).trim());
+  const running = () => {
+    try { return !readFileSync(`/proc/${child}/stat`, "utf8").includes(") Z "); }
+    catch { return false; }
+  };
+  try {
+    expect(child).toBeGreaterThan(1);
+    expect(running()).toBe(true);
+    await killBackgroundProcesses([parent.pid!]);
+    expect(running()).toBe(false);
+  } finally {
+    parent.kill("SIGKILL");
+    if (child > 1 && running()) process.kill(child, "SIGKILL");
+  }
 });
