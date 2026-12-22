@@ -257,6 +257,7 @@ export interface ToolState {
   // persisted on the end-of-run PATCH for subscription runs.
   codexSpeed?: CodexSpeed | undefined;
   codexSubagents?: number | undefined;
+  codexLeadThreadId?: string;
   // true when the run fell back to the default proxy model purely because the
   // repo has no model selected (Router billing + "auto"). carried into footers
   // so the user can see they're on the cost-optimized default — a weaker

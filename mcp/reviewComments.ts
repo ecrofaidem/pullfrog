@@ -138,7 +138,6 @@ function extractCommentedLines(
   const commentStart = startLine ?? endLine ?? hunkStart;
   const commentEnd = endLine ?? commentStart;
 
-  // - lines: old file only (LEFT); + lines: new file only (RIGHT); context lines: both files
   const diffLines = contentLines.map((line) => ({
     text: line.text,
     lineNum: lineOnSide(line, side),
@@ -171,7 +170,6 @@ function extractCommentedLines(
   return `${header.text}\n${result.join("\n")}`;
 }
 
-/** the line a diff line sits at on one side, or null when it has none there. */
 function lineOnSide(line: PatchLine, side: "LEFT" | "RIGHT"): number | null {
   if (line.kind === "context") return side === "LEFT" ? line.oldLine : line.newLine;
   if (line.kind === "removed") return side === "LEFT" ? line.oldLine : null;

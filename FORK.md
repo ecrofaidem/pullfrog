@@ -135,10 +135,11 @@ review and falls back to the webhook count for other runs.
   accepts each finding after tracing it. `CODEX_SUBAGENT_RULES` in
   `utils/reviewLenses.ts` holds the subagent rules.
 - **Enforcement.** Each run authenticates its local MCP sessions. For
-  delegated Codex reviews, the server checks thread metadata before allowing
-  a tool marked as mutating. Missing metadata and child calls cannot publish,
-  change the checkout or record passes. Read-only shell use and the instruction
-  against nested delegation still rely on the reviewer following its prompt.
+  delegated Codex reviews, the server matches the calling thread ID to the
+  lead ID reported by the Codex process. Only this thread, with source
+  `user` and no parent, can publish, change the checkout or record passes
+  through tools marked as mutating. Read-only shell use and the ban on
+  nested delegation still rely on the reviewer following its prompt.
 - **Timing.** The lead gets the last fifth of the remaining review time, up to
   five minutes, to finish coverage and submit. New specialist tool calls stop
   during this window. A separate Claude reviewer has 20 minutes from its
@@ -282,6 +283,7 @@ The fork retains its action version for compatibility with the server envelope.
 | #56–59 | Server and dashboard dependencies, check recovery, dispatch coordination and authority checks |
 | #60–64 | Model effort, alternate harnesses, delegation limits, partial feedback and bundled ripgrep |
 | #65–68 | Reviewed size, workflow overrides, Claude models and specialist deadlines |
+| #69–71 | Fork documentation, quota reset tests and Codex lead identity checks |
 
 To start the next audit, compare against the reviewed tip because most ports
 have fork-specific commits.

@@ -215,7 +215,6 @@ it.each([
   }
 });
 
-// The exec stream does not include subagent usage.
 it("adds subagent tokens from rollouts to each exec's usage, warns once about lost work, and feeds the footer", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codex-subagent-usage-")); dirs.push(dir);
   const day = join(dir, ".codex", "sessions", "2026", "11", "11");
@@ -256,6 +255,7 @@ it("adds subagent tokens from rollouts to each exec's usage, warns once about lo
   expect(stats.line).toContain("3 subagents");
   // fruit spans both execs but counts once: the run total the end-of-run PATCH reports
   expect(toolState.codexSubagents).toBe(3);
+  expect(toolState.codexLeadThreadId).toBe("root");
   // the footer's weekly limit is the session's newest report, not the early read
   expect(currentCodexUsage()).toMatchObject({ usedPercent: 41 });
   expect(stats.details).toMatch(/- Subagents: 3 \(26K in · 10 out\): color \d+s · fruit \d+s \(unfinished\) · lime \d+s\n/);
