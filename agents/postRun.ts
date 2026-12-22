@@ -9,6 +9,7 @@ import {
   SPAWN_ACTIVITY_TIMEOUT_CODE,
   SPAWN_TIMEOUT_CODE,
   SpawnTimeoutError,
+  killTrackedChildren,
   spawn,
 } from "../utils/subprocess.ts";
 import {
@@ -198,6 +199,30 @@ async function settleReview(ctx: AgentRunContext) {
   }
   if (state.reviewDraft && !state.writesInFlight?.size) {
     await ctx.recoverReview?.().catch(error => log.warning(`Review confirmation failed: ${error}`));
+  }
+}
+
+export async function awaitAgentResult(
+  ctx: AgentRunContext,
+  run: Promise<AgentResult>,
+  inactivity: Promise<never>,
+  deadline: { at: number; message: string } | undefined
+): Promise<AgentResult> {
+  const timeout = new Error(deadline?.message);
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    if (deadline) timer = setTimeout(() => reject(timeout), Math.max(0, deadline.at - Date.now()));
+  });
+  try {
+    return await Promise.race([run, inactivity, limit]);
+  } catch (error) {
+    if (error !== timeout) throw error;
+    const result = await recoverDeliveredReview<AgentResult>(ctx, { success: false, error: timeout.message });
+    if (!result.success) throw error;
+    killTrackedChildren();
+    return result;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

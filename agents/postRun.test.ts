@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ToolState } from "../toolState.ts";
 import type { AgentRunContext } from "./shared.ts";
-import { buildReflectionPrompt, getUnsubmittedReview, runPostRunRetryLoop } from "./postRun.ts";
+import { awaitAgentResult, buildReflectionPrompt, getUnsubmittedReview, runPostRunRetryLoop } from "./postRun.ts";
 
 function makeToolState(overrides: Partial<ToolState> = {}): ToolState {
   return {
@@ -137,4 +137,20 @@ it("asks for missing structured output before reflection and preserves it", asyn
   expect(result.success).toBe(true);
   expect(run.resume).toHaveBeenCalledTimes(2);
   expect(run.ctx.toolState.output).toBe("done");
+});
+
+it("only rescues a deadline after delivery and never masks a different rejection", async () => {
+  const { ctx } = reviewRun();
+  const idle = new Promise<never>(() => {});
+  const deadline = { at: Date.now(), message: "agent run timed out" };
+  await expect(awaitAgentResult(ctx, idle, idle, deadline)).rejects.toThrow(deadline.message);
+  ctx.toolState.review = review;
+  await expect(awaitAgentResult(ctx, idle, idle, deadline)).resolves.toMatchObject({ success: true });
+  await expect(awaitAgentResult(ctx, idle, Promise.reject(new Error("activity")), deadline)).rejects.toThrow("activity");
+  await expect(awaitAgentResult(ctx, Promise.reject(new Error(deadline.message)), idle, deadline)).rejects.toThrow(deadline.message);
+  ctx.outputRequired = true;
+  await expect(awaitAgentResult(ctx, idle, idle, deadline)).rejects.toThrow(deadline.message);
+  ctx.toolState.output = "done";
+  ctx.toolState.agent = "codex";
+  await expect(awaitAgentResult(ctx, idle, idle, deadline)).rejects.toThrow(deadline.message);
 });
