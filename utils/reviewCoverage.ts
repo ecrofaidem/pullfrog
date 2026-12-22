@@ -143,12 +143,12 @@ export function verifyGuidanceSources(root: string, sources: Array<{ path: strin
 export function planReview(coverage: ReviewCoverage, lenses: LensDecision[], manifest: ReturnType<typeof loadReviewManifest> | undefined, noManifestReason?: string): void {
   const ids = lenses.map(lens => lens.id);
   if (ids.length !== Object.keys(REVIEW_LENSES).length || new Set(ids).size !== ids.length ||
-      ids.some(id => !(id in REVIEW_LENSES)) || lenses.some(lens => !nonempty(lens.reason))) {
-    throw new Error("Decide every lens A–F exactly once, with a concrete reason.");
+      ids.some(id => !Object.hasOwn(REVIEW_LENSES, id)) || lenses.some(lens => !nonempty(lens.reason))) {
+    throw new Error("Decide every lens exactly once, with a concrete reason.");
   }
   if (!manifest && !noManifestReason?.trim()) throw new Error("Supply a manifest or explain where you checked for a provider.");
   coverage.plan = {
-    lenses,
+    lenses: lenses.map(lens => ({ ...lens })),
     required: [...BASE_REVIEW_PASSES, ...lenses.filter(lens => lens.status === "selected").map(lens => lens.id), ...(manifest?.required ?? [])],
     sources: manifest?.sources ?? [],
     excluded: manifest?.excluded ?? [],
@@ -163,28 +163,36 @@ export function planReview(coverage: ReviewCoverage, lenses: LensDecision[], man
 
 export function recordReviewPasses(coverage: ReviewCoverage, passes: ReviewPass[]): void {
   if (!coverage.plan) throw new Error("Register the review plan first.");
+  const { required, lenses } = coverage.plan;
   const ids = new Set<string>();
   for (const pass of passes) {
-    if (ids.has(pass.id) || !coverage.plan.required.includes(pass.id)) throw new Error(`Unexpected or duplicate pass: ${pass.id}`);
+    if (ids.has(pass.id) || (!required.includes(pass.id) && !Object.hasOwn(REVIEW_LENSES, pass.id))) throw new Error(`Unexpected or duplicate pass: ${pass.id}`);
     ids.add(pass.id);
     if (!pass.evidence.length || pass.evidence.some(row => !nonempty(row.reference) || !nonempty(row.outcome) ||
         !row.trace.length || row.trace.some(step => !nonempty(step)))) {
       throw new Error(`Pass ${pass.id} needs concrete references, trace steps, and outcomes.`);
     }
-    if (["A", "B", "E", "F"].includes(pass.id) && pass.evidence.some(row => row.trace.length < 2)) {
+    if (["A", "B", "E", "F", "G"].includes(pass.id) && pass.evidence.some(row => row.trace.length < 2)) {
       throw new Error(`Lens ${pass.id} needs a trace through at least two states or consumers.`);
     }
   }
+  const added = lenses.filter(lens => lens.status === "not_applicable" && ids.has(lens.id));
+  const all = [...required, ...added.map(lens => lens.id)];
   const next = { ...coverage.passes, ...Object.fromEntries(passes.map(pass => [pass.id, pass])) };
   if (passes.some(pass => pass.id === "verification" && pass.status === "completed") && hasUnreadReviewDiff(coverage)) {
     throw new Error("Finish reading the required diff pages with read_file before final verification. Use review_checkpoint action=status for remaining ranges.");
   }
-  if (next.verification?.status === "completed" && coverage.plan.required.some(id => id !== "verification" && next[id]?.status !== "completed")) {
+  if (next.verification?.status === "completed" && all.some(id => id !== "verification" && next[id]?.status !== "completed")) {
     // A changed/incomplete earlier pass invalidates verification, rather than preserving a stale final verdict.
     if (passes.some(pass => pass.id === "verification")) throw new Error("Complete other required passes before verification.");
     delete next.verification;
   } else if (passes.some(pass => pass.id !== "verification") && !passes.some(pass => pass.id === "verification")) {
     delete next.verification;
+  }
+  coverage.plan.required = all;
+  for (const lens of added) {
+    lens.status = "selected";
+    lens.reason = next[lens.id]!.evidence[0]!.reference;
   }
   coverage.passes = next;
   coverage.limitation = undefined;

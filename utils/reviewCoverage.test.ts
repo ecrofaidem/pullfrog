@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decode } from "@toon-format/toon";
 import { CreateCommentTool, EditCommentTool, ReportProgressTool } from "../mcp/comment.ts";
-import { ReviewCheckpointTool } from "../mcp/reviewCheckpoint.ts";
+import { ReviewCheckpoint, ReviewCheckpointTool } from "../mcp/reviewCheckpoint.ts";
 import { ReadFileTool } from "../mcp/readFile.ts";
 import { CreatePullRequestReviewTool } from "../mcp/review.ts";
 import { postReviewCleanup } from "./reviewCleanup.ts";
@@ -149,6 +149,36 @@ describe("review manifest and scope", () => {
 });
 
 describe("Codex review completion", () => {
+  it("can uncover an identity check outside the latest push without losing previous work", async () => {
+    const ctx = context("IncrementalReview");
+    const lenses = decisions();
+    expect(ReviewCheckpoint.allows({ action: "plan", review_id: coverage.scope.id, lenses })).toBe(true);
+    expect(() => planReview(coverage, lenses.filter(lens => lens.id !== "G"), manifest())).toThrow("every lens");
+    planReview(coverage, lenses, manifest());
+    recordReviewPasses(coverage, coverage.plan!.required.map(pass));
+    const identity = {
+      id: "G", status: "completed" as const, evidence: [{
+        reference: "access.ts:2",
+        trace: ["An import can supply the account name and its owner.", "The grant compares the two caller-supplied values."],
+        outcome: "The claimed owner has no independent confirmation.",
+      }],
+    };
+    expect(() => recordReviewPasses(coverage, [identity, pass("unknown")])).toThrow("Unexpected");
+    expect(() => recordReviewPasses(coverage, [identity, identity])).toThrow("duplicate");
+    expect(coverage.plan!.required).not.toContain("G");
+    expect(missingReviewPasses(coverage)).toEqual([]);
+    recordReviewPasses(coverage, [{ ...identity, status: "incomplete" }]);
+    expect(missingReviewPasses(coverage).sort()).toEqual(["G", "verification"]);
+    expect(coverage.plan!.lenses.find(lens => lens.id === "G")?.status).toBe("selected");
+    expect(lenses.find(lens => lens.id === "G")?.status).toBe("not_applicable");
+    await expect(reviewCompletionBody(ctx, "Formatting only", true)).rejects.toThrow("coverage incomplete");
+    recordReviewPasses(coverage, [identity]);
+    expect(missingReviewPasses(coverage)).toEqual(["verification"]);
+    recordReviewPasses(coverage, [pass("verification")]);
+    expect(coverage.plan!.required.filter(id => id === "G")).toHaveLength(1);
+    expect(missingReviewPasses(coverage)).toEqual([]);
+  });
+
   it("rejects an evidence-free selected lens and premature verification", async () => {
     planReview(coverage, decisions(), manifest());
     expect(() => recordReviewPasses(coverage, [{ ...pass("B"), evidence: [] }])).toThrow("needs concrete");
@@ -231,6 +261,9 @@ describe("Codex review completion", () => {
       expect(codex).toContain("wait_agent until list_agents shows no running subagent");
       expect(codex).not.toContain("**specialist decision**");
       expect(codex).toContain("review_checkpoint");
+      expect(codex).toContain("Identity and authority");
+      expect(codex).toContain("one caller can control both");
+      expect(codex).toContain("even on a comment-only follow-up");
       expect(computeModes("opencode").find(mode => mode.name === name)!.prompt).toContain("**specialist decision**");
     }
   });
