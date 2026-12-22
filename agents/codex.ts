@@ -47,7 +47,7 @@ import {
   TailBuffer,
 } from "../utils/subprocess.ts";
 import { ThinkingTimer } from "../utils/timer.ts";
-import { readSubagentRollouts, readWeeklyLimit, type SubagentTokens } from "../utils/codexRollouts.ts";
+import { readSubagentRollouts, readWeeklyLimit, type CodexTokens } from "../utils/codexRollouts.ts";
 import { primeCodexUsage, setCodexUsageReader } from "../utils/codexUsage.ts";
 import { CODEX_SUBAGENT_RULES, reviewSubagentLimits } from "../utils/reviewLenses.ts";
 import type { TodoTracker } from "../utils/todoTracking.ts";
@@ -594,7 +594,7 @@ type RunParams = {
   todoTracker?: TodoTracker | undefined;
   onActivityTimeout?: (() => void) | undefined;
   onToolUse?: ((event: { toolName: string; input: unknown }) => void) | undefined;
-  onThreadStarted?: ((threadId: string) => void) | undefined;
+  session: ReturnType<typeof trackCodexSession>;
 };
 
 type CodexRunResult = AgentResult & { threadId?: string | undefined };
@@ -648,13 +648,7 @@ const CODEX_MODEL_PRICING: Record<
 };
 
 /** modelled USD for a codex run; `undefined` when we hold no price for the model. */
-function codexCostUsd(params: {
-  model: string | undefined;
-  input: number;
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-}): number | undefined {
+function codexCostUsd(params: CodexTokens & { model: string | undefined }): number | undefined {
   const price = params.model ? CODEX_MODEL_PRICING[params.model] : undefined;
   if (!price) return undefined;
   // `input_tokens` is INCLUSIVE of BOTH cache figures (see the accumulator
@@ -669,6 +663,10 @@ function codexCostUsd(params: {
       params.output * price.output) /
     1_000_000;
   return usd > 0 ? usd : undefined;
+}
+
+function emptyTokens(): CodexTokens {
+  return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 }
 
 async function runCodex(params: RunParams): Promise<CodexRunResult> {
@@ -687,9 +685,6 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   const reconnects = new AbortController();
   let lastProgressAt = performance.now();
 
-  // codex fires `turn.completed` once PER TURN, not once at the end, so usage
-  // accumulates.
-  //
   // OpenAI's `input_tokens` is INCLUSIVE of both cache figures, where
   // Anthropic's is disjoint from them: one measured turn reported
   // input=106224, cached=83128, cache_write=23081 — cached + the 23096 fresh
@@ -698,7 +693,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   // adding either cache number to it double-counts. `cacheWriteTokens` is
   // deliberately left unset for the same reason — `AgentUsage` and
   // `logTokenTable` both define it as an ADDITIVE column.
-  const tokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  const tokens = emptyTokens();
 
   function buildUsage(): AgentUsage | undefined {
     if (tokens.input === 0 && tokens.output === 0) return undefined;
@@ -790,21 +785,15 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
     switch (event.type) {
       case "thread.started":
         threadId = event.thread_id;
-        params.onThreadStarted?.(event.thread_id);
+        params.session.onThreadStarted(event.thread_id);
         return;
       case "turn.completed":
-        recordTokens({
+        recordTokens(params.session.addThreadUsage(tokens, threadId, {
           input: event.usage.input_tokens ?? 0,
           output: event.usage.output_tokens ?? 0,
           cacheRead: event.usage.cached_input_tokens ?? 0,
           cacheWrite: event.usage.cache_write_input_tokens ?? 0,
-        }); // FORK: footer run stats
-        tokens.input += event.usage.input_tokens ?? 0;
-        tokens.cacheRead += event.usage.cached_input_tokens ?? 0;
-        // pricing only. deliberately NOT surfaced as `cacheWriteTokens`, which
-        // `AgentUsage` and `logTokenTable` both define as an ADDITIVE column.
-        tokens.cacheWrite += event.usage.cache_write_input_tokens ?? 0;
-        tokens.output += event.usage.output_tokens ?? 0;
+        }));
         return;
       case "turn.failed":
         turnError = event.error.message;
@@ -1002,20 +991,12 @@ async function resolveCodexSpeed(params: {
   return speed;
 }
 
-/**
- * Subagent accounting for one Codex session, read from the session's rollouts
- * (utils/codexRollouts.ts). The footer reads subagents and the weekly limit
- * live, and `settle` adds each
- * exec's new subagent tokens to that exec's usage, counts newly seen subagents
- * into `toolState.codexSubagents`, and warns about subagents the exec left
- * running, whose work is lost when the process exits.
- */
-function trackSubagents(params: { codexHome: string; model: string | undefined; toolState: ToolState }) {
+function trackCodexSession(params: { codexHome: string; model: string | undefined; toolState: ToolState }) {
   // only skips older history (the session id is the real filter); file mtimes
   // are tick-granular, so a rollout written at once can predate Date.now().
   const since = Date.now() - 60_000;
   const state = params.toolState;
-  const counted = new Map<string, SubagentTokens>();
+  const counted = new Map<string, CodexTokens>();
   const warned = new Set<string>();
   state.codexSubagents ??= 0;
   const read = () => state.codexLeadThreadId
@@ -1030,7 +1011,21 @@ function trackSubagents(params: { codexHome: string; model: string | undefined; 
       tokens: { input: tokens.input, output: tokens.output, cacheRead: tokens.cacheRead, costUsd: codexCostUsd({ model: params.model, ...tokens }) },
     }))
   );
+
+  function addThreadUsage(sum: CodexTokens, id: string | undefined, total: CodexTokens) {
+    const seen = (id ? counted.get(id) : undefined) ?? emptyTokens();
+    const delta = emptyTokens();
+    for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) {
+      delta[key] = Math.max(0, total[key] - seen[key]);
+      sum[key] += delta[key];
+      seen[key] += delta[key];
+    }
+    if (id) counted.set(id, seen);
+    return delta;
+  }
+
   return {
+    addThreadUsage,
     onThreadStarted: (threadId: string) => { state.codexLeadThreadId ??= threadId; },
     settle(result: CodexRunResult): CodexRunResult {
       const subagents = read();
@@ -1039,12 +1034,10 @@ function trackSubagents(params: { codexHome: string; model: string | undefined; 
       if (lost.length) {
         log.warning(`» ${lost.length} subagent(s) were still working when codex exited; their work is lost: ${lost.map((agent) => agent.label).join(", ")}`);
       }
-      const delta = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+      const delta = emptyTokens();
       for (const agent of subagents) {
         if (!counted.has(agent.id)) state.codexSubagents = (state.codexSubagents ?? 0) + 1;
-        const before = counted.get(agent.id) ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-        for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) delta[key] += agent.tokens[key] - before[key];
-        counted.set(agent.id, agent.tokens);
+        addThreadUsage(delta, agent.id, agent.tokens);
       }
       if (!delta.input && !delta.output) return result;
       const usage = result.usage ?? { agent: "codex", inputTokens: 0, outputTokens: 0 };
@@ -1168,16 +1161,16 @@ export const codex = agent({
       effortRung: effort.rung && CODEX_EFFORTS.includes(effort.rung) ? effort.rung : undefined,
     });
 
-    const subagents = trackSubagents({ codexHome, model: resolveCodexModel(ctx), toolState: ctx.toolState });
+    const session = trackCodexSession({ codexHome, model: resolveCodexModel(ctx), toolState: ctx.toolState });
     const runnerArgs = {
       cliPath,
       cwd: process.cwd(),
       env,
       todoTracker: ctx.todoTracker,
       model: resolveCodexModel(ctx),
-      onThreadStarted: subagents.onThreadStarted,
+      session,
     };
-    const initial = subagents.settle(await runCodex({
+    const initial = session.settle(await runCodex({
       ...runnerArgs,
       args: [...execArgs.initial, "--json", ctx.instructions.full],
       onActivityTimeout: ctx.onActivityTimeout,
@@ -1194,7 +1187,7 @@ export const codex = agent({
       // where CODEX_HOME is the shared ~/.local/share/codex (in CI it is per run).
       canResume: (r) => r.threadId !== undefined,
       resume: async (c) =>
-        subagents.settle(await runCodex({
+        session.settle(await runCodex({
           ...runnerArgs,
           args: [
             ...execArgs.resume,

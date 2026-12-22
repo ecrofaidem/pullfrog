@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { log } from "./cli.ts";
 import type { CodexUsage } from "./codexUsage.ts";
 
-export type SubagentTokens = { input: number; cacheRead: number; cacheWrite: number; output: number };
+export type CodexTokens = { input: number; cacheRead: number; cacheWrite: number; output: number };
 
 export type SubagentRollout = {
   /** the subagent's thread id */
@@ -20,7 +20,7 @@ export type SubagentRollout = {
   seconds: number;
   /** `completed` when its last task finished; `unfinished` when it was still working */
   status: "completed" | "unfinished";
-  tokens: SubagentTokens;
+  tokens: CodexTokens;
 };
 
 function rolloutFiles(dir: string, since: number): { path: string; size: number }[] {

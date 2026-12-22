@@ -215,7 +215,7 @@ it.each([
   }
 });
 
-it("adds subagent tokens from rollouts to each exec's usage, warns once about lost work, and feeds the footer", async () => {
+it("counts lead and subagent usage once across resumes and warns once about lost work", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codex-subagent-usage-")); dirs.push(dir);
   const day = join(dir, ".codex", "sessions", "2026", "11", "11");
   // strictly increasing, so "newest" is the last line written
@@ -235,7 +235,10 @@ it("adds subagent tokens from rollouts to each exec's usage, warns once about lo
     mkdirSync(day, { recursive: true });
     if (args.includes("resume")) { tokens("fruit", 5_000, 4); start("lime"); tokens("lime", 1_000, 1); done("lime"); }
     else { start("color"); tokens("color", 20_000, 5); done("color"); start("fruit"); tokens("fruit", 3_000, 2); }
-    onStdout(`${JSON.stringify({ type: "thread.started", thread_id: "root" })}\n${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1_000, cached_input_tokens: 0, output_tokens: 100 } })}\n`);
+    const usage = args.includes("resume")
+      ? { input_tokens: 1_600, cached_input_tokens: 600, cache_write_input_tokens: 160, output_tokens: 140 }
+      : { input_tokens: 1_000, cached_input_tokens: 400, cache_write_input_tokens: 100, output_tokens: 100 };
+    onStdout(`${JSON.stringify({ type: "thread.started", thread_id: "root" })}\n${JSON.stringify({ type: "turn.completed", usage })}\n`);
     return { exitCode: 0 };
   });
   const toolState = initToolState({ owner: "o", name: "r", dir, progressComment: undefined });
@@ -246,13 +249,14 @@ it("adds subagent tokens from rollouts to each exec's usage, warns once about lo
     toolState, apiToken: "", subagentDeniedTools: [],
   } as unknown as AgentRunContext);
 
-  expect(result.usage).toMatchObject({ inputTokens: 24_000, outputTokens: 107 });
-  // the resume adds only what changed since: fruit +2,000/+2 and the new lime 1,000/1
-  expect(mocks.resumed).toMatchObject({ usage: { inputTokens: 4_000, outputTokens: 103 } });
+  expect(result.usage).toMatchObject({ inputTokens: 24_000, cacheReadTokens: 400, outputTokens: 107 });
+  expect(mocks.resumed).toMatchObject({
+    usage: { inputTokens: 3_600, cacheReadTokens: 200, outputTokens: 43, costUsd: expect.closeTo(0.00728, 8) },
+  });
   const lost = warning.mock.calls.filter(([message]) => String(message).includes("still working"));
   expect(lost).toEqual([["» 1 subagent(s) were still working when codex exited; their work is lost: fruit"]]);
   const stats = renderRunStats({ toolState })!;
-  expect(stats.line).toContain("3 subagents");
+  expect(stats.line).toContain("27.6K in · 150 out · 3 subagents");
   // fruit spans both execs but counts once: the run total the end-of-run PATCH reports
   expect(toolState.codexSubagents).toBe(3);
   expect(toolState.codexLeadThreadId).toBe("root");
