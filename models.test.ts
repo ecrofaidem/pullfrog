@@ -93,6 +93,14 @@ describe("resolveModelSlug", () => {
 });
 
 describe("resolveCliModel", () => {
+  it.each(["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-astra"])("preserves explicit %s effort levels", name => {
+    const slug = `openai/${name}`;
+    expect(resolveCliModel(slug)).toBe(slug);
+    expect(resolveOpenRouterModel(slug)).toBe(`openrouter/${slug}`);
+    expect(([0, 0.25, 0.5, 0.75, 1] as const).map(position => resolveModelRung({ slug, position, useOpenRouter: false })))
+      .toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
   it("recognizes GPT-6.1 Sol without changing existing selections", () => {
     const slug = "openai/gpt-6.1-sol";
     expect(resolveCliModel(slug)).toBe(slug);
@@ -102,8 +110,7 @@ describe("resolveCliModel", () => {
     expect(resolveModelRung({ slug, position: 0.5, useOpenRouter: false })).toBe("high");
     expect(resolveModelRung({ slug, position: 1, useOpenRouter: false })).toBe("max");
     expect(resolveCliModel("openai/gpt-6-sol")).toBe("openai/gpt-6-sol");
-    // upstream 0.1.9x rolled the `gpt-sol` alias forward to 6.1.
-    expect(resolveCliModel("openai/gpt-sol")).toBe("openai/gpt-6.1-sol");
+    expect(resolveCliModel("openai/gpt-sol")).toBe("openai/gpt-6.2-sol");
   });
 
   it("recognizes an explicit GPT-6 Sol selection and applies high effort", () => {
@@ -112,8 +119,8 @@ describe("resolveCliModel", () => {
     expect(resolveModelRung({ slug, position: 0.5, useOpenRouter: false })).toBe("high");
     expect(resolveDisplayAlias(slug)?.displayName).toBe("GPT-6 Sol");
     // An explicit pin stays on its generation while the `gpt-sol` alias tracks upstream.
-    expect(resolveCliModel("openai/gpt-sol")).toBe("openai/gpt-6.1-sol");
-    expect(resolveCliModel("openai/gpt-astra")).toBe("openai/gpt-6-astra");
+    expect(resolveCliModel("openai/gpt-sol")).toBe("openai/gpt-6.2-sol");
+    expect(resolveCliModel("openai/gpt-astra")).toBe("openai/gpt-6.3-astra");
   });
 
   it("returns same as resolveModelSlug (models.dev specifier)", () => {
@@ -131,10 +138,10 @@ describe("resolveCliModel", () => {
   });
 
   it("walks fallback chain for deprecated openai codex aliases", () => {
-    expect(resolveCliModel("openai/gpt-codex")).toBe("openai/gpt-6.1-sol");
+    expect(resolveCliModel("openai/gpt-codex")).toBe("openai/gpt-6.2-sol");
     expect(resolveCliModel("openai/gpt-codex-mini")).toBe("openai/gpt-6-luna");
-    expect(resolveCliModel("opencode/gpt-codex")).toBe("opencode/gpt-6.1-sol");
-    expect(resolveCliModel("openrouter/gpt-codex")).toBe("openrouter/openai/gpt-6.1-sol");
+    expect(resolveCliModel("opencode/gpt-codex")).toBe("opencode/gpt-6.2-sol");
+    expect(resolveCliModel("openrouter/gpt-codex")).toBe("openrouter/openai/gpt-6.2-sol");
   });
 
   it("walks fallback chain for hidden deprecated minimax-m2.5-free", () => {
@@ -186,7 +193,7 @@ describe("resolveOpenRouterModel", () => {
   });
 
   it("walks fallback chain for deprecated openai codex aliases", () => {
-    expect(resolveOpenRouterModel("openai/gpt-codex")).toBe("openrouter/openai/gpt-6.1-sol");
+    expect(resolveOpenRouterModel("openai/gpt-codex")).toBe("openrouter/openai/gpt-6.2-sol");
     expect(resolveOpenRouterModel("openai/gpt-codex-mini")).toBe("openrouter/openai/gpt-6-luna");
   });
 

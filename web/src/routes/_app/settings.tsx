@@ -74,7 +74,7 @@ const SUBAGENT_DEFAULTS = { max: 16, effort: "medium", minLines: 5000 } as const
 /** what the action uses while `codex.speed.fallback_below` is unset */
 const SPEED_FALLBACK_DEFAULT = 10;
 
-const MODELS = ["gpt-sol", "gpt-sol-pro", "claude-opus", "claude-sonnet", "claude-haiku"];
+const MODELS = ["gpt-sol", "gpt-sol-pro", "gpt-astra", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "claude-opus", "claude-sonnet", "claude-haiku"];
 
 const TIMEOUT_RE = /^(\d+h)?(\d+m)?$/;
 
@@ -338,7 +338,7 @@ function SettingsPage() {
       <Group title="Model" hint="The AI model that writes the reviews. The ChatGPT login in Credentials pays for it.">
         <Row
           k="model"
-          help="A short name (gpt-sol) or a full models.dev id (openai/gpt-5.6-sol). A typo only fails when a run starts, in GitHub."
+          help="Choose a short name such as gpt-sol to follow updates or pin a version such as openai/gpt-6.2-sol. The runner checks model availability at startup."
           control={(ids) => (
             <>
               <input id={ids.control} aria-describedby={ids.help} className="field mono w-full sm:w-72" type="text" list="models" value={form.model} onChange={(e) => set("model", e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off" autoComplete="off" />

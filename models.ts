@@ -182,16 +182,16 @@ export const providers = {
       // / GPT Mini tiering and are carried below as deprecated aliases.
       "gpt-astra": {
         displayName: "GPT Astra",
-        resolve: "openai/gpt-6-astra",
+        resolve: "openai/gpt-6.3-astra",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6-astra",
+        openRouterResolve: "openrouter/openai/gpt-6.3-astra",
         subagentModel: "gpt-sol",
       },
       "gpt-sol": {
         displayName: "GPT Sol",
-        resolve: "openai/gpt-6.1-sol",
+        resolve: "openai/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol",
         preferred: true,
         subagentModel: "gpt-terra",
       },
@@ -208,24 +208,42 @@ export const providers = {
         openRouterResolve: "openrouter/openai/gpt-6.1-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
       },
+      "gpt-6.2-sol": {
+        displayName: "GPT-6.2 Sol",
+        resolve: "openai/gpt-6.2-sol",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol",
+        effort: ["low", "medium", "high", "xhigh", "max"],
+      },
+      "gpt-6-astra": {
+        displayName: "GPT-6 Astra",
+        resolve: "openai/gpt-6-astra",
+        openRouterResolve: "openrouter/openai/gpt-6-astra",
+        effort: ["low", "medium", "high", "xhigh", "max"],
+      },
+      "gpt-6.3-astra": {
+        displayName: "GPT-6.3 Astra",
+        resolve: "openai/gpt-6.3-astra",
+        openRouterResolve: "openrouter/openai/gpt-6.3-astra",
+        effort: ["low", "medium", "high", "xhigh", "max"],
+      },
       // Sol served at reasoning.mode=pro — same $/token as Sol, just more tokens
       // burned; not a pricier premium tier. models.dev has no -pro id, so direct-key
       // (BYOK) resolves to plain Sol; only the Router/OpenRouter path gets sol-pro.
       "gpt-sol-pro": {
         displayName: "GPT Sol Pro",
         description: "Maximum reasoning effort",
-        resolve: "openai/gpt-6.1-sol",
+        resolve: "openai/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol-pro",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol-pro",
         subagentModel: "gpt-sol",
       },
       // gpt-5.6's balanced mid-tier. selectable on its own and doubles as Sol's
       // cheaper lens-fanout subagent — replaces the old hidden gpt-5.4 target.
       "gpt-terra": {
         displayName: "GPT Terra",
-        resolve: "openai/gpt-5.6-terra",
+        resolve: "openai/gpt-6.1-terra",
         effort: ["none", "low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-5.6-terra",
+        openRouterResolve: "openrouter/openai/gpt-6.1-terra",
       },
       "gpt-luna": {
         displayName: "GPT Luna",
@@ -604,25 +622,25 @@ export const providers = {
       },
       "gpt-sol": {
         displayName: "GPT Sol",
-        resolve: "opencode/gpt-6.1-sol",
+        resolve: "opencode/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol",
         subagentModel: "gpt-terra",
       },
       "gpt-astra": {
         displayName: "GPT Astra",
-        resolve: "opencode/gpt-6-astra",
+        resolve: "opencode/gpt-6.3-astra",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6-astra",
+        openRouterResolve: "openrouter/openai/gpt-6.3-astra",
         subagentModel: "gpt-sol",
       },
       // see openai/gpt-sol-pro — Zen has no -pro id, so direct resolves to plain Sol.
       "gpt-sol-pro": {
         displayName: "GPT Sol Pro",
         description: "Maximum reasoning effort",
-        resolve: "opencode/gpt-6.1-sol",
+        resolve: "opencode/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol-pro",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol-pro",
         subagentModel: "gpt-sol",
       },
       // gpt-5.6 balanced mid-tier — selectable + Sol's subagent. see openai above.
@@ -630,7 +648,7 @@ export const providers = {
         displayName: "GPT Terra",
         resolve: "opencode/gpt-5.6-terra",
         effort: ["none", "low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-5.6-terra",
+        openRouterResolve: "openrouter/openai/gpt-6.1-terra",
       },
       "gpt-luna": {
         displayName: "GPT Luna",
@@ -1172,33 +1190,33 @@ export const providers = {
       // the chosen tiers across funding paths.
       "gpt-sol": {
         displayName: "GPT Sol",
-        resolve: "openrouter/openai/gpt-6.1-sol",
+        resolve: "openrouter/openai/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol",
         subagentModel: "gpt-terra",
       },
       "gpt-astra": {
         displayName: "GPT Astra",
-        resolve: "openrouter/openai/gpt-6-astra",
+        resolve: "openrouter/openai/gpt-6.3-astra",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6-astra",
+        openRouterResolve: "openrouter/openai/gpt-6.3-astra",
         subagentModel: "gpt-sol",
       },
       // see openai/gpt-sol-pro. openrouter serves sol-pro directly on both routes.
       "gpt-sol-pro": {
         displayName: "GPT Sol Pro",
         description: "Maximum reasoning effort",
-        resolve: "openrouter/openai/gpt-6.1-sol-pro",
+        resolve: "openrouter/openai/gpt-6.2-sol-pro",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-6.1-sol-pro",
+        openRouterResolve: "openrouter/openai/gpt-6.2-sol-pro",
         subagentModel: "gpt-sol",
       },
       // gpt-5.6 balanced mid-tier — selectable + Sol's subagent. see openai above.
       "gpt-terra": {
         displayName: "GPT Terra",
-        resolve: "openrouter/openai/gpt-5.6-terra",
+        resolve: "openrouter/openai/gpt-6.1-terra",
         effort: ["none", "low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/openai/gpt-5.6-terra",
+        openRouterResolve: "openrouter/openai/gpt-6.1-terra",
       },
       "gpt-luna": {
         displayName: "GPT Luna",
@@ -1378,19 +1396,19 @@ export const providers = {
       },
       "gpt-sol": {
         displayName: "GPT Sol",
-        resolve: "vercel/openai/gpt-6.1-sol",
+        resolve: "vercel/openai/gpt-6.2-sol",
         effort: ["low", "medium", "high", "xhigh", "max"],
         subagentModel: "gpt-terra",
       },
       "gpt-astra": {
         displayName: "GPT Astra",
-        resolve: "vercel/openai/gpt-6-astra",
+        resolve: "vercel/openai/gpt-6.3-astra",
         effort: ["low", "medium", "high", "xhigh", "max"],
         subagentModel: "gpt-sol",
       },
       "gpt-terra": {
         displayName: "GPT Terra",
-        resolve: "vercel/openai/gpt-5.6-terra",
+        resolve: "vercel/openai/gpt-6.1-terra",
         effort: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
       },
       "gpt-luna": {
