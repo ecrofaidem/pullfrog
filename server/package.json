@@ -12,17 +12,18 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@convex-dev/better-auth": "^0.12.5",
-    "better-auth": "~1.6.15",
-    "convex": "^1.45.0",
+    "@convex-dev/better-auth": "^0.13.1",
+    "better-auth": "~1.7.31",
+    "convex": "^1.52.0",
     "node-diff3": "3.2.1"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
-    "@types/node": "^24.0.0",
-    "convex-test": "^0.0.56",
-    "typescript": "^5.9.0",
-    "vitest": "^4.1.11",
-    "wrangler": "^4.129.1"
+    "@types/node": "^24.19.5",
+    "convex-test": "^0.0.76",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.5",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.176.0"
   }
 }
