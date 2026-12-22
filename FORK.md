@@ -155,12 +155,12 @@ review and falls back to the webhook count for other runs.
   shows none running. Each wait returns within 10 minutes and reports its
   start and end on the exec stream, so waiting never trips the activity
   watchdog. The learnings reflection turn never spawns.
-- **Accounting.** The exec stream reports delegation events. Each subagent
-  writes a rollout under `$CODEX_HOME/sessions`. The harness reads new lines
-  from those rollouts. The footer lists each subagent with its time and status and
-  adds its tokens to the run's. It shows the weekly limit from the session's
-  newest report. The harness logs a warning for each subagent still working
-  when the process exits.
+- **Accounting.** Codex 0.179.0 reports cumulative usage on `exec resume`.
+  The action counts only new tokens per thread, using `turn.completed` for
+  the lead and rollouts under `$CODEX_HOME/sessions` for subagents. These
+  totals feed the footer and dashboard. The footer lists subagent times
+  and status and shows the latest weekly limit. The harness warns when
+  subagents are still working at exit.
 
 `checkout_pr` exports `changedFilesPath` with the full PR's old and new rename
 paths, and `reviewId` identifying the revision and both numbered and unified diff artifacts. A repository
@@ -283,7 +283,7 @@ The fork retains its action version for compatibility with the server envelope.
 | #56–59 | Server and dashboard dependencies, check recovery, dispatch coordination and authority checks |
 | #60–64 | Model effort, alternate harnesses, delegation limits, partial feedback and bundled ripgrep |
 | #65–68 | Reviewed size, workflow overrides, Claude models and specialist deadlines |
-| #69–71 | Fork documentation, quota reset tests and Codex lead identity checks |
+| #69–72 | Fork documentation, quota reset tests, Codex lead identity and resumed usage |
 
 To start the next audit, compare against the reviewed tip because most ports
 have fork-specific commits.
