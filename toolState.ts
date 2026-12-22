@@ -146,6 +146,7 @@ export interface ToolState {
   // model that cannot serialize `body` fails loudly instead of looping until it
   // probes the tool with placeholder text. reset by any successful submission.
   noopReviewSubmissions: number;
+  emptyCommentRefusals: number;
   writesInFlight?: Set<Promise<unknown>>;
   reviewRefusal?: { error: string };
   reviewDraft?: import("./mcp/review.ts").ReviewDraft;
@@ -323,6 +324,7 @@ export function initToolState(params: InitToolStateParams): ToolState {
     hadProgressComment: !!resolved,
     prepushFailureCount: 0,
     noopReviewSubmissions: 0,
+    emptyCommentRefusals: 0,
     backgroundProcesses: new Map(),
     usageEntries: [],
   };
