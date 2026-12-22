@@ -540,12 +540,15 @@ describe("webhook ingestion", () => {
     const t = convexTest(schema, modules);
     const repo = { owner: "owner", repo: "repo" };
     await seedReview(t, "before");
-    await dispatch(t, "pull_request", pullRequest("synchronize"));
+    const trigger = pullRequest("synchronize");
+    await dispatch(t, "pull_request", {
+      ...trigger, pull_request: { ...trigger.pull_request, additions: 18_590, deletions: 6_905, changed_files: 402 },
+    });
     const current = await t.run(ctx => ctx.db.query("runs").order("desc").first());
     const sha = "a".repeat(40);
     await t.mutation(internal.runs.patchFromAction, {
       ...repo, githubRunId: 99, fields: {
-        runAttempt: 1, reviewedCommitSha: kind === "invalid" ? "not a sha" : sha,
+        runAttempt: 1, reviewedLines: 14, reviewedCommitSha: kind === "invalid" ? "not a sha" : sha,
         ...(kind === "review" ? { reviewNodeId: "done" } : { reviewSkipped: kind !== "bare" }),
       },
     });
@@ -555,9 +558,14 @@ describe("webhook ingestion", () => {
     };
     await t.mutation(internal.runs.observeWorkflowRun, event);
     const baseline = () => t.query(internal.runs.lastReviewedHead, { ...repo, prNumber: 42 });
-    expect(await baseline()).toBe(["review", "skip"].includes(kind) ? sha : "before");
+    const lines = async () => (await t.run(ctx => ctx.db.query("runUsage")
+      .withIndex("by_run", q => q.eq("runId", current!._id)).unique()))?.lines;
+    const verified = ["review", "skip"].includes(kind);
+    expect(await baseline()).toBe(verified ? sha : "before");
+    expect(await lines()).toBe(verified ? 14 : 25_495);
     await t.mutation(internal.runs.observeWorkflowRun, { ...event, githubRunAttempt: 2 });
     expect(await baseline()).toBe("before");
+    expect(await lines()).toBe(25_495);
   });
 
   it("reviews a push in full when the PR has no reviewed head", async () => {

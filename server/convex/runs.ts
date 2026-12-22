@@ -73,7 +73,7 @@ async function syncRunUsage(ctx: MutationCtx, id: Id<"runs">, loaded?: Doc<"runs
     runId: id, owner: run.owner, repo: run.repo, createdAt: run.createdAt, completedAt: run.completedAt,
     status: run.status, kind: run.kind, prNumber: run.prNumber, prTitle: run.prTitle?.slice(0, 200), htmlUrl: run.htmlUrl,
     tokens: (run.inputTokens ?? 0) + (run.outputTokens ?? 0),
-    lines: run.additions !== undefined && run.deletions !== undefined ? run.additions + run.deletions : undefined,
+    lines: run.reviewedLines ?? (run.additions !== undefined && run.deletions !== undefined ? run.additions + run.deletions : undefined),
     codexAccountId: run.codexAccountId, quotaStartPercent: run.quotaStartPercent, quotaEndPercent: run.quotaEndPercent,
     codexSpeed: run.codexSpeed, codexSubagents: run.codexSubagents,
   };
@@ -118,6 +118,7 @@ const attributionKeys = ["codexAccountId", "codexAttempt", "quotaStartPercent"] 
 
 const patchableNumbers = [
   "finalizedCheckRunId",
+  "reviewedLines",
   "inputTokens",
   "outputTokens",
   "cacheReadTokens",
@@ -263,7 +264,7 @@ async function clearAttribution(ctx: MutationCtx, id: Id<"runs">, attempt: numbe
   if (!run || Number(run.codexAttempt ?? untagged) >= attempt) return;
   const {
     _id, _creationTime, codexAccountId, codexAttempt, quotaStartPercent, quotaEndPercent, codexSpeed, codexSubagents,
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, reviewNodeId, reviewedCommitSha, ...rest
+    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, reviewNodeId, reviewedCommitSha, reviewedLines, ...rest
   } = run;
   await ctx.db.replace(_id, rest);
 }
@@ -318,6 +319,7 @@ async function applyPatch(
     }
     if (typeof patch.reviewedCommitSha !== "string" || !/^[0-9a-f]{40}$/.test(patch.reviewedCommitSha) ||
         (!patch.reviewNodeId && fields.reviewSkipped !== true)) delete patch.reviewedCommitSha;
+    if (!patch.reviewedCommitSha || !Number.isSafeInteger(patch.reviewedLines)) delete patch.reviewedLines;
     if (typeof patch.quotaEndPercent === "number" && patch.quotaEndPercent > 100) delete patch.quotaEndPercent;
     const now = Date.now();
     const found = await ctx.db

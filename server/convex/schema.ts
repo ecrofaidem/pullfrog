@@ -192,6 +192,7 @@ export default defineSchema({
     prTitle: v.optional(v.string()),
     headSha: v.optional(v.string()),
     reviewedCommitSha: v.optional(v.string()),
+    reviewedLines: v.optional(v.number()),
     triggerer: v.optional(v.string()),
     title: v.string(),
     status: runStatus,
