@@ -81,6 +81,8 @@ import {
 import { aggregateUsage, patchWorkflowRunFields } from "./utils/patchWorkflowRunFields.ts";
 import {
   isOutsideAuthor,
+  isOutsideThread,
+  readOnlyCli,
   resolveOutputSchema,
   resolvePayload,
   resolvePromptInput,
@@ -373,6 +375,8 @@ export async function main(): Promise<MainResult> {
   // resolve tokens first — acquireNewToken needs OIDC env vars for token exchange
   await using tokenRef = await resolveTokens({
     push: payload.push,
+    workflows: !isOutsideThread(payload.event),
+    readOnlyCli: readOnlyCli(payload),
     authorPermission: payload.event.authorPermission,
     xrepo: payload.xrepo,
     xrepoGrant: payload.xrepoGrant,
@@ -779,7 +783,7 @@ export async function main(): Promise<MainResult> {
     // on failure toolState.learningsFilePath stays unset, and downstream
     // consumers (`persistLearnings`, agent harnesses, `resolveInstructions`)
     // all treat undefined as "no learnings affordance this run".
-    toolState.learningsLocked = isOutsideAuthor(payload.event);
+    toolState.learningsLocked = isOutsideAuthor(payload.event) || isOutsideThread(payload.event);
     try {
       const learningsPath = await seedLearningsFile({
         tmpdir,

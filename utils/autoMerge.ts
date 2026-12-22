@@ -7,7 +7,7 @@ import { isTransientOctokitError } from "./isTransientNetworkError.ts";
 import { countOutstandingPullfrogThreads } from "./outstandingThreads.ts";
 
 /** narrow view of a PR review — the only fields the blocking-verdict logic reads. */
-type ReviewVerdict = { user: { login: string } | null; state: string };
+type ReviewVerdict = { user: { login: string; type?: string } | null; state: string };
 
 /**
  * true when some non-Pullfrog reviewer's latest binding verdict is
@@ -22,7 +22,7 @@ function hasBlockingHumanReview(reviews: ReviewVerdict[]): boolean {
   const latestByReviewer = new Map<string, "APPROVED" | "CHANGES_REQUESTED">();
   for (const review of reviews) {
     const login = review.user?.login;
-    if (!login || isPullfrog(login)) continue;
+    if (!login || isPullfrog(login, review.user?.type)) continue;
     if (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED") {
       latestByReviewer.set(login, review.state);
     } else if (review.state === "DISMISSED") {

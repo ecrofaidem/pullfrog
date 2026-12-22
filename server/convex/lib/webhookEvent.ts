@@ -45,6 +45,7 @@ export type WebhookEvent =
           number: number;
           title?: string;
           body?: string | null;
+          user?: User;
           pull_request?: Record<string, never>;
         };
         comment: { id: number; body: string; user: User };
@@ -171,6 +172,7 @@ export function selectWebhook(
           repository,
           issue: {
             number: Number(issue.number),
+            ...(issue.user ? { user: user(issue.user) } : {}),
             ...(issue.pull_request
               ? { pull_request: {} }
               : {

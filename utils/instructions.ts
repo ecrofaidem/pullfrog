@@ -372,7 +372,7 @@ Rules:
 
 ### GitHub
 
-Use MCP tools from ${pullfrogMcpName} for all GitHub operations. Never use the \`gh\` CLI — it is not authenticated and will fail. The MCP tools handle authentication and enforce permissions.
+Use MCP tools from ${pullfrogMcpName} for GitHub operations. If the \`gh\` MCP tool is available, use it for additional read-only API queries within its listed permissions. Submit findings through the review tools so coverage, approvals and delivery are verified.
 ${
   hasSimilarIssues({ repoIntelligence: ctx.repoIntelligence, event: ctx.payload.event })
     ? `

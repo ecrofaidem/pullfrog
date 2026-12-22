@@ -17,6 +17,7 @@ import { patchWorkflowRunFields } from "../utils/patchWorkflowRunFields.ts";
 import { isCodexReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
 import { appendReviewReceipt, attestReviewReceipt, createReviewReceipt } from "../utils/reviewResume.ts";
 import { deleteProgressComment } from "./comment.ts";
+import { assertOwnTarget } from "./currentObject.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, getHttpStatus, tool } from "./shared.ts";
 
@@ -146,7 +147,7 @@ export async function approveAfterFix(ctx: ToolContext): Promise<void> {
   // GitHub blocks approving your own PR, so a self-authored PR posts a COMMENT
   // instead — the recorded verdict below is what drives the pullfrog-approval
   // check + auto-merge, not the GitHub review event.
-  const selfAuthored = isPullfrog(pr.data.user?.login);
+  const selfAuthored = isPullfrog(pr.data.user?.login, pr.data.user?.type);
 
   // the agent's own end-of-run summary IS "the work done in this run"; reuse it
   // as the approval body, falling back to a concise statement when absent.
@@ -460,7 +461,7 @@ export const CreatePullRequestReview = type({
   ),
   approved: type.boolean
     .describe(
-      "a boolean. Set to true to submit as an approval. Use for `> ✅ No new issues found.` reviews where the PR is mergeable as-is and nothing in the body warrants code changes — approving also suppresses the Fix-button footer affordance so users don't dispatch a fix run on non-actionable feedback. Reserve approved: false for `> ℹ️ ...` (minor suggestions inline), `> [!IMPORTANT]` (recommended changes), and `> [!CAUTION]` (critical) reviews. Defaults to false (comment-only review). Mutually exclusive with request_changes. Approval is REJECTED while any unresolved Pullfrog review thread remains open on the PR (not just the latest commit's diff): resolve the threads the current code addresses (reply + resolve_review_thread) first, or submit a non-approving review if a real issue remains."
+      "a boolean. Set to true to submit as an approval. Use for `> ✅ No new issues found.` reviews where the PR is mergeable as-is and nothing in the body warrants code changes. Reserve approved: false for `> ℹ️ ...` (minor suggestions inline), `> [!IMPORTANT]` (recommended changes), and `> [!CAUTION]` (critical) reviews. Defaults to false (comment-only review). Mutually exclusive with request_changes. Approval is REJECTED while any unresolved Pullfrog review thread remains open on the PR (not just the latest commit's diff): resolve the threads the current code addresses (reply + resolve_review_thread) first, or submit a non-approving review if a real issue remains."
     )
     .optional(),
   request_changes: type.boolean
@@ -533,6 +534,7 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
     parameters: CreatePullRequestReview,
     execute: execute(
       async ({ pull_number, body, approved, request_changes, commit_id, comments = [] }) => {
+        assertOwnTarget(ctx, pull_number);
         if (approved && request_changes) {
           throw new Error(
             "approved and request_changes are mutually exclusive — set at most one. an approval cannot also block."
@@ -621,7 +623,7 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
             );
           }
         }
-        const selfAuthored = isPullfrog(prSnapshot.user?.login);
+        const selfAuthored = isPullfrog(prSnapshot.user?.login, prSnapshot.user?.type);
         const headMoved = !!primary.checkoutSha && prSnapshot.head.sha !== primary.checkoutSha;
         if (approved && headMoved && !body.trim()) {
           body = `> [!NOTE]\n> This review covers \`${primary.checkoutSha!.slice(0, 7)}\`. Current HEAD \`${prSnapshot.head.sha.slice(0, 7)}\` is not covered.`;
@@ -1010,7 +1012,7 @@ async function createPendingReview(ctx: ToolContext, params: ReviewParams) {
     if (!conflict && !isTransientOctokitError(error) && !isTransientReviewError(error)) throw error;
     const pr = { owner, repo, pull_number };
     const reviews = await ctx.octokit.paginate(pulls.listReviews, { ...pr, per_page: 100 }).catch(() => []);
-    const pending = reviews.find(r => r.state === "PENDING" && isPullfrog(r.user?.login));
+    const pending = reviews.find(r => r.state === "PENDING" && isPullfrog(r.user?.login, r.user?.type));
     if (pending && pending.body === params.body && pending.commit_id === params.commit_id) return pending;
     if (!conflict || !pending) throw error;
     const createdAt = pending.body?.match(/^<!-- prfrog-pending:(\d+):[a-f0-9-]+ -->$/)?.[1];

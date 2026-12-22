@@ -175,6 +175,7 @@ async function handlePullRequest(ctx: ActionCtx, payload: Json) {
     issue: {
       number,
       title: String(pr.title ?? ""),
+      author: String(pr.user.login),
       body: (pr.body as string | null) ?? null,
     },
     pr: {
@@ -278,6 +279,7 @@ async function handleIssueComment(ctx: ActionCtx, payload: Json) {
     issue: {
       number,
       title: pr?.title ?? String(issue.title ?? ""),
+      author: String(issue.user?.login ?? ""),
       body: pr ? pr.body : (issue.body as string | null) ?? null,
     },
     ...(pr ? { pr: { headRef: pr.head.ref, headSha: pr.head.sha } } : {}),
@@ -306,7 +308,7 @@ interface DispatchRunParams {
   repo: Doc<"repos">;
   trigger: RunTrigger;
   kind: string;
-  issue: { number: number; title: string; body: string | null };
+  issue: { number: number; title: string; body: string | null; author?: string };
   pr?: { headRef: string; headSha: string; size?: PrSize | undefined };
   triggerer: string;
   prompt: string;
@@ -363,14 +365,13 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
       console.warn(`skipped check-run creation failed, dispatching review: ${String(err)}`);
     }
   }
-  const authorPermission =
-    params.authorPermission ??
-    (await collaboratorPermission({
-      token,
-      owner: repo.owner,
-      repo: repo.name,
-      login: params.triggerer,
-    }));
+  const role = (login: string) => collaboratorPermission({ token, owner: repo.owner, repo: repo.name, login });
+  const [authorPermission, threadAuthorPermission] = await Promise.all([
+    params.authorPermission ?? role(params.triggerer),
+    issue.author === undefined || issue.author.toLowerCase() === params.triggerer.toLowerCase()
+      ? undefined
+      : !issue.author || issue.author.endsWith("[bot]") ? "none" as const : role(issue.author),
+  ]);
 
   const dispatchId = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   const kind = params.kind === "docs_update" ? "docs" : params.kind === "task" ? "task" : "review";
@@ -401,6 +402,7 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
     body: issue.body,
     ...(pr ? { branch: pr.headRef } : {}),
     authorPermission,
+    ...(threadAuthorPermission ? { threadAuthorPermission } : {}),
     ...(params.beforeSha !== undefined ? { beforeSha: params.beforeSha } : {}),
     ...(params.commentId !== undefined ? { commentId: params.commentId } : {}),
   });

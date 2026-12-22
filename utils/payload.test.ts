@@ -1,4 +1,4 @@
-import { Inputs, JsonPayload, resolvePayload } from "./payload.ts";
+import { Inputs, JsonPayload, readOnlyCli, resolvePayload } from "./payload.ts";
 import type { RepoSettings } from "./runContext.ts";
 
 it.each(["review", "incremental_review", "docs_update", "task", undefined])(
@@ -11,6 +11,22 @@ it.each(["review", "incremental_review", "docs_update", "task", undefined])(
     expect(payload.type).toBe(runType);
   },
 );
+
+it.each([
+  ["review", "write", "write", "disabled", true],
+  ["incremental_review", "write", "write", "disabled", true],
+  ["task", "write", "write", "enabled", false],
+  ["task", "write", "none", "enabled", true],
+  ["task", "read", "write", "disabled", true],
+] as const)("limits git and the CLI for %s by %s on a %s thread", (kind, authorPermission, threadAuthorPermission, push, readOnly) => {
+  const payload = resolvePayload({
+    "~pullfrog": true, version: "0.1.98", type: kind, prompt: "Handle this request",
+    event: { trigger: "issue_comment_created", is_pr: true, authorPermission, threadAuthorPermission },
+  }, { push: "enabled", shell: "enabled" } as RepoSettings);
+  expect(payload.push).toBe(push);
+  expect(readOnlyCli(payload)).toBe(readOnly);
+  if (threadAuthorPermission === "none") expect(payload.shell).toBe("restricted");
+});
 
 describe("Inputs schema", () => {
   it("accepts prompt or prompt_file, both optional at the schema level", () => {

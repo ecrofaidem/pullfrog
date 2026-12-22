@@ -16,7 +16,7 @@ query ($owner: String!, $name: String!, $prNumber: Int!, $cursor: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved
-          comments(first: 1) { nodes { author { login } } }
+          comments(first: 1) { nodes { author { login __typename } } }
         }
       }
     }
@@ -32,7 +32,7 @@ type OutstandingThreadsResponse = {
         nodes:
           | ({
               isResolved: boolean;
-              comments: { nodes: ({ author: { login: string } | null } | null)[] | null } | null;
+              comments: { nodes: ({ author: { login: string; __typename: string } | null } | null)[] | null } | null;
             } | null)[]
           | null;
       } | null;
@@ -74,13 +74,15 @@ export async function countOutstandingPullfrogThreads(
       { owner: ctx.repo.owner, name: ctx.repo.name, prNumber: pullNumber, cursor }
     );
     const conn = response.repository?.pullRequest?.reviewThreads;
-    for (const thread of conn?.nodes ?? []) {
+    if (!conn?.nodes) throw new Error("Cannot verify outstanding review threads.");
+    for (const thread of conn.nodes) {
       if (!thread || thread.isResolved) continue;
       const root = thread.comments?.nodes?.find((c) => c != null);
-      if (root && isPullfrog(root.author?.login)) count += 1;
+      if (root && isPullfrog(root.author?.login, root.author?.__typename)) count += 1;
     }
-    if (!conn?.pageInfo.hasNextPage) break;
+    if (!conn.pageInfo.hasNextPage) return count;
+    if (!conn.pageInfo.endCursor || conn.pageInfo.endCursor === cursor) break;
     cursor = conn.pageInfo.endCursor;
   }
-  return count;
+  throw new Error("Cannot verify outstanding review threads on all pages.");
 }

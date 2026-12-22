@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { type } from "arktype";
 import { log } from "../utils/cli.ts";
+import { readOnlyCli } from "../utils/payload.ts";
 import { formatPermissions, mirrorRolePermissions } from "../utils/roleMirror.ts";
 import { filterEnvForUntrustedCode } from "../utils/secrets.ts";
 import type { ToolContext } from "./server.ts";
@@ -45,7 +46,7 @@ function shellQuote(arg: string): string {
  * the `shell` tool already grants. See wiki/agent-github-access.md.
  */
 export function GhTool(ctx: ToolContext) {
-  const permissions = mirrorRolePermissions(ctx.payload.event.authorPermission);
+  const permissions = mirrorRolePermissions(ctx.payload.event.authorPermission, readOnlyCli(ctx.payload));
   return tool({
     name: "gh",
     // denied to subagents. `shell` is deliberately unmarked because git is

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import * as core from "@actions/core";
 import { type } from "arktype";
+import { isReviewRun } from "./codexSpeed.ts";
 import { type AuthorPermission, type PayloadEvent, parseEffortPosition } from "../external.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { log } from "./cli.ts";
@@ -89,6 +90,15 @@ const COLLABORATOR_PERMISSIONS: AuthorPermission[] = ["admin", "maintain", "writ
 function isCollaborator(event: PayloadEvent): boolean {
   const perm = event.authorPermission;
   return perm !== undefined && COLLABORATOR_PERMISSIONS.includes(perm);
+}
+
+export function readOnlyCli(payload: Pick<ResolvedPayload, "event" | "type">): boolean {
+  return isReviewRun(payload) || isOutsideThread(payload.event) || isOutsideAuthor(payload.event);
+}
+
+export function isOutsideThread(event: PayloadEvent): boolean {
+  const role = event.threadAuthorPermission;
+  return role !== undefined && !COLLABORATOR_PERMISSIONS.includes(role);
 }
 
 export function isOutsideAuthor(event: PayloadEvent): boolean {
@@ -341,7 +351,7 @@ export function resolvePayload(
   // determine shell permission - strictest setting wins
   // precedence: disabled > restricted > enabled
   // non-collaborators always get at least "restricted"
-  const isNonCollaborator = !isCollaborator(event);
+  const isNonCollaborator = !isCollaborator(event) || isOutsideThread(event);
   const repoShell = repoSettings.shell ?? "restricted";
   const inputShell = inputs.shell;
 
@@ -392,7 +402,8 @@ export function resolvePayload(
     codexArm: jsonPayload?.codexArm,
 
     // permissions: inputs > repoSettings > fallbacks
-    push: inputs.push ?? repoSettings.push ?? "restricted",
+    push: isReviewRun({ type: jsonPayload?.type, event }) || isOutsideAuthor(event)
+      ? "disabled" as const : (inputs.push ?? repoSettings.push ?? "restricted"),
     shell: resolvedShell,
 
     // the `pullfrog` run-lifecycle check. ON by default — the whole point is that a PR

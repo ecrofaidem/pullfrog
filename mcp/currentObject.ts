@@ -46,6 +46,28 @@ async function resolveCurrentObject(ctx: ToolContext) {
   return { issueNumber, isPr: issue.data.pull_request !== undefined };
 }
 
+export function isReaderRun(ctx: ToolContext): boolean {
+  return (
+    mirrorRolePermissions(ctx.payload.event.authorPermission) === null &&
+    ctx.payload.event.authorPermission !== undefined
+  );
+}
+
+export function assertOwnTarget(ctx: ToolContext, issueNumber: number): void {
+  const own = ctx.payload.event.issue_number;
+  if (!isReaderRun(ctx) || issueNumber === own) return;
+  throw new Error(
+    `this run was started by someone without write access to ${ctx.repo.owner}/${ctx.repo.name}, so it can only write to ${own === undefined ? "its own thread" : `#${own}`}, not #${issueNumber}.`
+  );
+}
+
+export function assertNotReaderRun(ctx: ToolContext, action: string): void {
+  if (!isReaderRun(ctx)) return;
+  throw new Error(
+    `this run was started by someone without write access to ${ctx.repo.owner}/${ctx.repo.name}, so it cannot ${action}.`
+  );
+}
+
 export const CloseCurrent = type({
   state_reason: type
     .enumerated("completed", "not_planned", "duplicate")
