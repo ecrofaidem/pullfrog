@@ -98,7 +98,7 @@ import { setEnvAllowlist } from "./utils/secrets.ts";
 import { createTempDirectory, setupGit, wipeRunnerLeakSurface } from "./utils/setup.ts";
 import { reportStatusChecks } from "./utils/statusChecks.ts";
 import { killTrackedChildren } from "./utils/subprocess.ts";
-import { resolveTimeoutMs, TIMEOUT_DISABLED } from "./utils/time.ts";
+import { resolveRunTimeout } from "./utils/time.ts";
 import { Timer } from "./utils/timer.ts";
 import { createTodoTracker } from "./utils/todoTracking.ts";
 import {
@@ -112,7 +112,7 @@ import {
   materializeVertexCredentials,
   type VertexCredentials,
 } from "./utils/vertex.ts";
-import { resolveRun } from "./utils/workflow.ts";
+import { resolveDeadline, resolveRun } from "./utils/workflow.ts";
 import { dirtyTrackedPaths, restoreDirtiedSince } from "./utils/worktree.ts";
 
 export { Inputs } from "./utils/payload.ts";
@@ -395,7 +395,8 @@ export async function main(): Promise<MainResult> {
   // tests they had decided to run and could not (#1093). resolving it to
   // `disabled` up front makes the tool set and the prompt agree with reality,
   // and gives the operator one line they can act on.
-  if (payload.shell !== "disabled" && process.env.CI === "true" && getSandboxMethod() === "none") {
+  const shellUnavailable = payload.shell !== "disabled" && process.env.CI === "true" && getSandboxMethod() === "none";
+  if (shellUnavailable) {
     payload.shell = "disabled";
     log.warning(
       "» shell commands are disabled for this run: this runner provides no PID-namespace isolation " +
@@ -852,7 +853,7 @@ export async function main(): Promise<MainResult> {
 
     startInstallation(toolContext);
 
-    logRunStartup({ payload, resolvedModel, agentName: agent.name });
+    logRunStartup({ payload, resolvedModel, agentName: agent.name, jobLimit: runInfo.jobLimit });
 
     const instructions = resolveInstructions({
       payload,
@@ -865,6 +866,7 @@ export async function main(): Promise<MainResult> {
       learningsFilePath: toolState.learningsFilePath ?? null,
       learningsHeadings: runContext.repoSettings.learningsHeadings,
       setupHookFailure: describeSetupFailure(setupHook.failure),
+      shellUnavailable,
       xrepoBrief: runContext.repoSettings.xrepoBrief,
       xrepoLearningsFilePath: toolState.xrepoLearningsFilePath ?? null,
       xrepoLearningsHeadings: runContext.repoSettings.xrepoLearningsHeadings,
@@ -995,6 +997,10 @@ export async function main(): Promise<MainResult> {
       log.info("» inner activity safety net stood down — turn recovered");
     };
 
+    const runTimeout = resolveRunTimeout(payload.timeout);
+    if (runTimeout?.invalid) log.warning(`invalid timeout "${payload.timeout}", using 1h`);
+    const deadline = resolveDeadline({ runTimeout, jobLimit: runInfo.jobLimit });
+    if (deadline && deadline.at <= Date.now()) throw new Error(deadline.message);
     snapshotGitHooks(process.cwd());
     const agentPromise = agent.run({
       checkDocsBudget: docsUpdate?.checkBudget,
@@ -1045,35 +1051,17 @@ export async function main(): Promise<MainResult> {
     // only keeps node from treating a post-race rejection as unobserved.
     agentPromise.catch(() => {});
 
-    // timeout enforcement: default is 1 hour, but can be overridden via flags in the prompt:
-    // - --timeout=2h (or any duration like "--timeout=30m", "--timeout=1h30m") to set a custom timeout
-    // - --notimeout to disable timeout entirely
     let result: Awaited<typeof agentPromise>;
-    if (payload.timeout === TIMEOUT_DISABLED) {
-      result = await Promise.race([agentPromise, activityTimeout.promise]);
-    } else {
-      // resolveTimeoutMs rejects unparseable / zero / setTimeout-overflow inputs
-      // so a bad string can't silently resolve to an instant timeout. fall back
-      // to the 1h default with a warning — users who want runtime measured in
-      // weeks should use --notimeout.
-      const usable = resolveTimeoutMs(payload.timeout);
-      if (payload.timeout && usable === null) {
-        log.warning(`invalid timeout "${payload.timeout}" (use --notimeout to disable), using 1h`);
+    let timeoutId: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      if (deadline) {
+        timeoutId = setTimeout(() => reject(new Error(deadline.message)), Math.max(0, deadline.at - Date.now()));
       }
-      const timeoutMs = usable ?? 3600000;
-      const actualTimeout = usable !== null ? payload.timeout : "1h";
-      let timeoutId: NodeJS.Timeout | undefined;
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutId = setTimeout(() => {
-          reject(new Error(`agent run timed out after ${actualTimeout}`));
-        }, timeoutMs);
-      });
-      timeoutPromise.catch(() => {}); // prevent unhandled rejection if agent wins race
-      try {
-        result = await Promise.race([agentPromise, timeoutPromise, activityTimeout.promise]);
-      } finally {
-        clearTimeout(timeoutId);
-      }
+    });
+    try {
+      result = await Promise.race([agentPromise, activityTimeout.promise, timeoutPromise]);
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     // accumulate top-level agent usage

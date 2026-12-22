@@ -39,7 +39,9 @@ export function findAnthropicSpendCap(text: string): { regainAt: string | null }
   return { regainAt: match[1]?.trim() ?? null };
 }
 
+const PLAN_REFUSAL = /The '([a-z0-9._-]+)' model is not supported when using Codex with a ChatGPT account/i;
 const PROVIDER_ERROR_PATTERNS: ProviderErrorPattern[] = [
+  { regex: PLAN_REFUSAL, label: "model unavailable on ChatGPT plan" },
   // billing-payload patterns come BEFORE bare status-code patterns. providers
   // commonly return 401 / 429 for billing/quota exhaustion (OpenCode Zen
   // `CreditsError` / `FreeUsageLimitError`, Gemini `RESOURCE_EXHAUSTED` +
@@ -91,6 +93,8 @@ const PROVIDER_ERROR_PATTERNS: ProviderErrorPattern[] = [
   // succeeds" while the same log held nine of these. Measured on a live account
   // whose ChatGPT subscription was capped.
   { regex: /\bthe usage limit has been reached\b/i, label: PROVIDER_USAGE_LIMIT_LABEL },
+  { regex: /\bhit your usage limit\b|(?<!free )usage limit reached/i, label: PROVIDER_USAGE_LIMIT_LABEL },
+  { regex: /Key limit exceeded \((?:daily|weekly|monthly) limit\)/i, label: PROVIDER_USAGE_LIMIT_LABEL },
   // the OpenRouter shapes `isRouterKeylimitExhaustedError` matches. on a Router
   // run those mean the PULLFROG wallet is empty and `renderRunError` returns a
   // `BillingError` before ever reaching this list; on a BYOK run the very same
@@ -129,6 +133,7 @@ const PROVIDER_ERROR_PATTERNS: ProviderErrorPattern[] = [
   // headers (no separator between "rate" and "limit") which routinely
   // appear in dumped 401 / 4xx error JSON.
   { regex: /\brate[_ ]limit/i, label: "rate limited" },
+  { regex: /\byour limit will reset\b/i, label: PROVIDER_USAGE_LIMIT_LABEL },
   { regex: /\bRESOURCE_EXHAUSTED\b/, label: "quota exhausted" },
   // Google gRPC `INTERNAL` status. word-boundary anchors reject
   // `INTERNAL_SERVER_ERROR` (HTTP 500 message that may appear in unrelated
@@ -335,4 +340,8 @@ export function isTransientUpstreamError(text: string): boolean {
 export function extractProviderId(text: string): string | null {
   const match = text.match(/\bproviderID=([a-z0-9_-]+)/i);
   return match ? match[1].toLowerCase() : null;
+}
+
+export function chatgptPlanRefusal(text: string): string | undefined {
+  return PLAN_REFUSAL.exec(text)?.[1];
 }

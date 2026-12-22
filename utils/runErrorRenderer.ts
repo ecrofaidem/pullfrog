@@ -111,6 +111,7 @@ import {
   isProviderBillingExhausted,
   isProviderMissingCredential,
   isProviderNoRoutableEndpoints,
+  chatgptPlanRefusal,
   isProviderUsageLimit,
   isRouterKeylimitExhaustedError,
   isTransientUpstreamError,
@@ -591,11 +592,17 @@ export function renderRunError(input: {
 
   // a usage window, not a wallet or a key — ahead of the api-key branch for the
   // same reason the billing branch is.
-  if (isProviderUsageLimit(input.errorMessage)) {
+  const providerMessage = isHang ? input.agentDiagnostic?.lastProviderError ?? input.errorMessage : input.errorMessage;
+  const refusedModel = chatgptPlanRefusal(providerMessage);
+  if (refusedModel) {
+    const body = `**This ChatGPT account cannot use \`${refusedModel}\` with Codex.** Choose a supported model or an account with access and run the review again.`;
+    return { summary: `### ❌ Pullfrog failed\n\n${body}`, comment: body };
+  }
+  if (isProviderUsageLimit(providerMessage)) {
     const body = formatProviderUsageLimit({
       owner: input.repo.owner,
       name: input.repo.name,
-      raw: input.errorMessage,
+      raw: providerMessage,
     });
     return { summary: `### ❌ Pullfrog failed\n\n${body}`, comment: body };
   }
@@ -679,6 +686,11 @@ export function renderRunError(input: {
     return { summary: `### ❌ Pullfrog failed\n\n${body}`, comment: body };
   }
 
+  const jobTimeout = /^agent run timed out ahead of the (job|step)'s timeout-minutes: ([0-9.]+)/.exec(input.errorMessage);
+  if (jobTimeout) {
+    const body = `**The GitHub Actions ${jobTimeout[1]} reached its ${jobTimeout[2]} minute budget.** Pullfrog stopped early to report the result. Increase \`timeout-minutes\` on that ${jobTimeout[1]} or reduce the work per run.`;
+    return { summary: `### ❌ Pullfrog failed\n\n${body}`, comment: body };
+  }
   if (isRunTimeoutError(input.errorMessage)) {
     const body = formatRunTimeoutSummary({
       owner: input.repo.owner,

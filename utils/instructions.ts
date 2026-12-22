@@ -38,6 +38,7 @@ interface InstructionsContext {
    * `describeSetupFailure`), rendered as a SETUP HOOK FAILED banner. empty
    * string when the hook succeeded, was skipped, or wasn't configured. */
   setupHookFailure: string;
+  shellUnavailable?: boolean;
   /** operator-authored cross-repo brief (`Account.xrepoBrief`), rendered in
    * the CROSS-REPO section on --xrepo runs. null/empty otherwise. */
   xrepoBrief: string | null;
@@ -120,11 +121,14 @@ function buildEventMetadata(event: PayloadEvent): string {
 }
 
 function getShellInstructions(
-  shell: ResolvedPayload["shell"],
+  { payload: { shell }, shellUnavailable }: InstructionsContext,
   t: (name: string) => string
 ): string {
   switch (shell) {
     case "disabled":
+      if (shellUnavailable) return `### Shell commands
+
+This runner cannot sandbox shell commands. Tests, builds, linters and the GitHub CLI are unavailable. Use the available file and review tools. If that leaves an important claim unverified, say so in your review.`;
       return `### Shell commands
 
 Shell command execution is DISABLED. Do not attempt to run shell commands.`;
@@ -379,7 +383,7 @@ Call \`${t("find_similar_issues")}\` for #${ctx.payload.event.issue_number} befo
     : ""
 }
 
-${getShellInstructions(ctx.payload.shell, t)}
+${getShellInstructions(ctx, t)}
 
 ${getFileInstructions(ctx)}
 

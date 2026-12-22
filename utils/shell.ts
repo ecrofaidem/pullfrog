@@ -1,3 +1,4 @@
+import { exitStatus } from "./subprocess.ts";
 import { basename } from "node:path";
 import { getSandboxMethod, spawnGitSandboxedSync } from "./sandbox.ts";
 import { spawnSync } from "node:child_process";
@@ -112,7 +113,7 @@ export function $(cmd: string, args: string[], options?: ShellOptions): string {
     }
 
     const errorResult = {
-      status: result.status ?? -1,
+      status: exitStatus(result.status, result.signal) ?? -1,
       stdout,
       stderr,
     };

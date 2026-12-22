@@ -57,3 +57,10 @@ export function resolveTimeoutMs(input: string | undefined): number | null {
   if (parsed === null || parsed <= 0 || parsed > TIMEOUT_MAX_MS) return null;
   return parsed;
 }
+
+export function resolveRunTimeout(input: string | undefined) {
+  if (input === TIMEOUT_DISABLED) return undefined;
+  const ms = input ? resolveTimeoutMs(input) : null;
+  if (input && ms !== null) return { ms, label: input, invalid: false };
+  return { ms: 3_600_000, label: "1h", invalid: Boolean(input) };
+}
