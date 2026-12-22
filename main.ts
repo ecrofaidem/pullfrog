@@ -83,6 +83,7 @@ import {
   isOutsideAuthor,
   isOutsideThread,
   readOnlyCli,
+  resolveModelSource,
   resolveOutputSchema,
   resolvePayload,
   resolvePromptInput,
@@ -524,6 +525,7 @@ export async function main(): Promise<MainResult> {
     // for the rung by name rather than taking position 0.
     if (runContext.oss && payload.proxyModel) {
       payload.effort = ossEffortFloor({ payload });
+      payload.effortFromInput = false;
     }
 
     if (payload.proxyModel) resolvedModel = undefined;
@@ -1158,6 +1160,9 @@ export async function main(): Promise<MainResult> {
       // persist the resolved/effective model (what actually ran) so per-model
       // cost analytics don't have to parse the audit-only payload.
       if (toolState.model) patch.model = toolState.model;
+      const modelSource = resolveModelSource(payload);
+      if (modelSource) patch.modelSource = modelSource;
+      if (payload.effortFromInput) patch.effortSource = "input";
       if (toolState.agent) patch.agent = toolState.agent;
       if (toolState.credential) patch.credential = toolState.credential;
       // FORK: a subscription Codex run also reports its speed tier, subagent

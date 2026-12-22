@@ -160,6 +160,7 @@ function validate(form: Form): Partial<Record<ConfigKey, string>> {
 
 function SettingsPage() {
   const repo = useCurrentRepo()!;
+  const { data: { workflowOverrides } } = useSuspenseQuery(healthQuery(repo));
   const now = useNow();
   const update = useMutation(api.repos.update).withOptimisticUpdate((store, { id, patch }) => {
     const current = store.getQuery(api.repos.list, {});
@@ -336,6 +337,17 @@ function SettingsPage() {
       </Group>
 
       <Group title="Model" hint="The AI model that writes the reviews. The ChatGPT login in Credentials pays for it.">
+        {workflowOverrides && (
+          <p role="status" className="bg-sheet-2 px-3 py-3 text-sm text-ink">
+            The last review used{" "}
+            {workflowOverrides.model && <code>{workflowOverrides.model === "env" ? "PULLFROG_MODEL" : "with.model"}</code>}
+            {workflowOverrides.model && workflowOverrides.effort && " and "}
+            {workflowOverrides.effort && <code>with.effort</code>} in place of the corresponding settings below.{" "}
+            <a className="underline" href={`https://github.com/${fullName(repo)}/actions/runs/${workflowOverrides.runId}/workflow`}>
+              View workflow
+            </a>
+          </p>
+        )}
         <Row
           k="model"
           help="Choose a short name such as gpt-sol to follow updates or pin a version such as openai/gpt-6.2-sol. The runner checks model availability at startup."

@@ -39,6 +39,7 @@ export interface HealthData {
   chain: ChainHealth | null;
   usage: UsageHealth | null;
   recent: RecentRun[];
+  workflowOverrides?: { runId: number; model?: "env" | "input"; effort?: "input" };
 }
 
 export const get = query({
@@ -90,7 +91,15 @@ export const get = query({
       .withIndex("by_repo", (q) => q.eq("owner", args.owner).eq("repo", args.repo))
       .order("desc")
       .take(5);
+    const review = runs.find(r => (r.kind === "review" || r.kind === "incremental_review") && r.model && r.completedAt);
     return {
+      ...(review?.githubRunId && (review.modelSource || review.effortSource) ? {
+        workflowOverrides: {
+          runId: review.githubRunId,
+          ...(review.modelSource ? { model: review.modelSource } : {}),
+          ...(review.effortSource ? { effort: review.effortSource } : {}),
+        },
+      } : {}),
       chain,
       usage,
       codexPool: await readCodexPoolStatus(ctx, { ...args, scope: "repo" }),

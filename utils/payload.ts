@@ -381,6 +381,8 @@ export function resolvePayload(
     // explicit only when the model came from a per-run override flag (carried on
     // the JSON payload). a GHA `model` input or the repo default is not explicit.
     modelExplicit: jsonPayload?.modelExplicit ?? false,
+    modelFromInput: jsonPayload?.model === undefined && inputs.model !== undefined,
+    effortFromInput: jsonPayload?.effort === undefined && inputs.effort !== undefined,
     routing: jsonPayload?.routing,
     effort,
     debug: debug || undefined,
@@ -436,6 +438,12 @@ export function resolvePayload(
 }
 
 export type ResolvedPayload = ReturnType<typeof resolvePayload>;
+
+export function resolveModelSource(payload: ResolvedPayload): "env" | "input" | undefined {
+  if (payload.proxyModel) return undefined;
+  if (process.env.PULLFROG_MODEL?.trim()) return "env";
+  return payload.modelFromInput ? "input" : undefined;
+}
 
 /**
  * Parse and validate the optional `output_schema` action input. Returns the

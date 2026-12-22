@@ -178,3 +178,23 @@ describe("Codex named account management", () => {
     sanitized(health);
   });
 });
+
+it("reports overrides from the last completed review and clears them after a regular review", async () => {
+  const { t } = setup();
+  const repo = { owner: "owner", repo: "repo" };
+  const last = async () => (await t.withIdentity({ subject: "operator" }).query(api.health.get, repo)).workflowOverrides;
+  const report = async (id: number, kind: string, fields: Record<string, string>) => {
+    await t.run(ctx => ctx.db.insert("runs", {
+      ...repo, githubRunId: id, kind, trigger: "pull_request_opened", status: "completed", title: "PR",
+      createdAt: id, completedAt: id, updatedAt: id,
+    }));
+    await t.mutation(internal.runs.patchFromAction, { ...repo, githubRunId: id, fields: { model: "openai/gpt-6.2-sol", ...fields } });
+  };
+  await report(1, "review", { modelSource: "env", effortSource: "input" });
+  await report(2, "docs_update", {});
+  expect(await last()).toEqual({ runId: 1, model: "env", effort: "input" });
+  await report(3, "incremental_review", { modelSource: "input" });
+  expect(await last()).toEqual({ runId: 3, model: "input" });
+  await report(4, "review", { modelSource: "bad", effortSource: "env" });
+  expect(await last()).toBeUndefined();
+});

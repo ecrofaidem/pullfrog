@@ -31,6 +31,8 @@ const STRING_KEYS = [
   "planCommentNodeId",
   "summarySnapshot",
   "model",
+  "modelSource",
+  "effortSource",
   "agent",
   "credential",
   "codexSpeed",

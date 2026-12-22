@@ -103,6 +103,8 @@ const patchableStrings = [
   "docsOutcome",
   "docsPullRequestUrl",
   "model",
+  "modelSource",
+  "effortSource",
   "agent",
   "credential",
   "prNodeId",
@@ -264,7 +266,7 @@ async function clearAttribution(ctx: MutationCtx, id: Id<"runs">, attempt: numbe
   if (!run || Number(run.codexAttempt ?? untagged) >= attempt) return;
   const {
     _id, _creationTime, codexAccountId, codexAttempt, quotaStartPercent, quotaEndPercent, codexSpeed, codexSubagents,
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, reviewNodeId, reviewedCommitSha, reviewedLines, ...rest
+    modelSource, effortSource, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, reviewNodeId, reviewedCommitSha, reviewedLines, ...rest
   } = run;
   await ctx.db.replace(_id, rest);
 }
@@ -310,6 +312,8 @@ async function applyPatch(
     const patch: Record<string, string | number> = {};
     for (const key of patchableStrings) {
       const value = fields[key];
+      if (key === "modelSource" && value !== "env" && value !== "input") continue;
+      if (key === "effortSource" && value !== "input") continue;
       if (key === "docsOutcome" && !["no_change", "published", "blocked", "failed"].includes(String(value))) continue;
       if (typeof value === "string" && value.length > 0) patch[key] = value;
     }

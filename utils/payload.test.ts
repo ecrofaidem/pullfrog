@@ -1,4 +1,5 @@
-import { Inputs, JsonPayload, readOnlyCli, resolvePayload } from "./payload.ts";
+import { vi } from "vitest";
+import { Inputs, JsonPayload, readOnlyCli, resolveModelSource, resolvePayload } from "./payload.ts";
 import type { RepoSettings } from "./runContext.ts";
 
 it.each(["review", "incremental_review", "docs_update", "task", undefined])(
@@ -84,4 +85,26 @@ describe("JsonPayload schema", () => {
     const input = { "~pullfrog": true, version: "1.2.3", prompt: "test prompt", [prop]: value };
     expect(() => JsonPayload.assert(input)).not.toThrow();
   });
+});
+
+it("reports only the workflow inputs that won over repository settings", () => {
+  const settings = { model: "gpt-sol", effort: 0.5 } as RepoSettings;
+  try {
+    vi.stubEnv("PULLFROG_MODEL", "");
+    vi.stubEnv("INPUT_MODEL", "gpt-astra");
+    vi.stubEnv("INPUT_EFFORT", "1");
+    const payload = resolvePayload("review", settings);
+    expect(resolveModelSource(payload)).toBe("input");
+    expect(payload).toMatchObject({ model: "gpt-astra", effortFromInput: true, effort: 1 });
+    const dispatch = resolvePayload({
+      "~pullfrog": true, version: "0.1.98", prompt: "review", model: "gpt-sol", effort: 0,
+    }, settings);
+    expect(resolveModelSource(dispatch)).toBeUndefined();
+    expect(dispatch).toMatchObject({ model: "gpt-sol", effortFromInput: false, effort: 0 });
+    vi.stubEnv("PULLFROG_MODEL", "openai/gpt-6.2-sol");
+    expect(resolveModelSource(payload)).toBe("env");
+    expect(resolveModelSource({ ...payload, proxyModel: "proxy/managed" })).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
