@@ -74,7 +74,12 @@ import {
   resolvePackageManagerSpec,
 } from "./utils/packageManager.ts";
 import { aggregateUsage, patchWorkflowRunFields } from "./utils/patchWorkflowRunFields.ts";
-import { resolveOutputSchema, resolvePayload, resolvePromptInput } from "./utils/payload.ts";
+import {
+  isOutsideAuthor,
+  resolveOutputSchema,
+  resolvePayload,
+  resolvePromptInput,
+} from "./utils/payload.ts";
 import { resolveTrialFallback, runProxyResolution } from "./utils/proxy.ts";
 import { fetchPreviousSnapshot, persistSummary, seedSummaryFile } from "./utils/prSummary.ts";
 import { handleAgentResult } from "./utils/run.ts";
@@ -368,6 +373,11 @@ export async function main(): Promise<MainResult> {
     oidc: oidcCredentials,
   });
 
+  // Initial mints share the runner's ID token cache. Refresh uses the snapshot.
+  // Never pass token-minting credentials to any agent or shell tier.
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+
   // wipe the GHA runner's known credential leak surface inside $RUNNER_TEMP
   // before the agent spawns. our installation token is already in memory
   // (tokenRef above), and setupGit's includeIf strip handles the matching
@@ -392,12 +402,6 @@ export async function main(): Promise<MainResult> {
         "on a self-hosted Kubernetes/ARC runner, allow user-namespace creation in the pod's seccomp " +
         "profile — see https://docs.pullfrog.com/security#self-hosted-runners"
     );
-  }
-
-  // clear OIDC env vars in restricted mode to prevent agent from minting tokens
-  if (payload.shell !== "enabled") {
-    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   }
 
   // Proxy decision: mint an OpenRouter key for OSS repos or managed billing
@@ -766,6 +770,7 @@ export async function main(): Promise<MainResult> {
     // on failure toolState.learningsFilePath stays unset, and downstream
     // consumers (`persistLearnings`, agent harnesses, `resolveInstructions`)
     // all treat undefined as "no learnings affordance this run".
+    toolState.learningsLocked = isOutsideAuthor(payload.event);
     try {
       const learningsPath = await seedLearningsFile({
         tmpdir,

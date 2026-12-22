@@ -91,6 +91,10 @@ function isCollaborator(event: PayloadEvent): boolean {
   return perm !== undefined && COLLABORATOR_PERMISSIONS.includes(perm);
 }
 
+export function isOutsideAuthor(event: PayloadEvent): boolean {
+  return event.authorPermission !== undefined && !isCollaborator(event);
+}
+
 // inputs schema - action inputs from core.getInput()
 // note: tool permissions use .or("undefined") because getInput() || undefined
 // explicitly sets the property to undefined when empty, which is different from

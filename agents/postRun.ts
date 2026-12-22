@@ -374,7 +374,7 @@ function buildXrepoLearningsReflectionPrompt(filePath: string): string {
 const REFLECTION_SOLO = "Do this turn's work yourself: do not spawn, message or wait for subagents.";
 
 export function buildReflectionPrompt(toolState: ToolState, fileInstructions = "Use your native file tools to edit the learnings files."): string | undefined {
-  if (!shouldRunReflection(toolState.selectedMode)) return undefined;
+  if (!shouldRunReflection(toolState.selectedMode) || toolState.learningsLocked) return undefined;
   const parts: string[] = [];
   if (toolState.learningsFilePath) {
     parts.push(buildLearningsReflectionPrompt(toolState.learningsFilePath));

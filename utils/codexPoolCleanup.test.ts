@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodexPoolAssignment } from "./codexPoolProtocol.ts";
 
 const mocks = vi.hoisted(() => ({ state: "", apiFetch: vi.fn(), warning: vi.fn() }));
+vi.mock("./globals.ts", async importOriginal => ({ ...await importOriginal<typeof import("./globals.ts")>(), isGitHubActions: true }));
 vi.mock("@actions/core", () => ({
   saveState: (name: string, value: string) => { if (name === "oauth_writeback") mocks.state = value; },
   getState: (name: string) => (name === "oauth_writeback" ? mocks.state : ""), setSecret: vi.fn(), info: vi.fn(), warning: mocks.warning,
