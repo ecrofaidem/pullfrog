@@ -103,6 +103,11 @@ describe("patchWorkflowRunFields", () => {
     return call ? JSON.parse(call[0].body) : undefined;
   };
 
+  it("sends the sources of workflow overrides", async () => {
+    const sources = { modelSource: "env", effortSource: "input" };
+    expect(await sent(sources)).toMatchObject(sources);
+  });
+
   it("sends the Codex run fields when set", async () => {
     expect(await sent({ codexSpeed: "fast", codexSubagents: 3, reviewedLines: 75, quotaEndPercent: 41.5 })).toMatchObject({
       codexSpeed: "fast", codexSubagents: 3, reviewedLines: 75, quotaEndPercent: 41.5,

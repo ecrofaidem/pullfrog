@@ -216,6 +216,8 @@ export default defineSchema({
     codexSubagents: v.optional(v.number()),
     /** fields the action PATCHes back (see action/utils/patchWorkflowRunFields.ts) */
     model: v.optional(v.string()),
+    modelSource: v.optional(v.union(v.literal("env"), v.literal("input"))),
+    effortSource: v.optional(v.literal("input")),
     agent: v.optional(v.string()),
     credential: v.optional(v.string()),
     inputTokens: v.optional(v.number()),
