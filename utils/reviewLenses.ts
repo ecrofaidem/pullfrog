@@ -46,12 +46,6 @@ export function reviewSubagentsForPr(limits: ReviewSubagentLimits, changedLines:
   return changedLines !== null && changedLines >= limits.minLines ? limits : { ...limits, max: 0 };
 }
 
-/**
- * Developer instructions for every Codex subagent
- * (`features.multi_agent_v2.subagent_developer_instructions`). The lead owns
- * the checkout, the checkpoint and publication; the MCP server enforces the same division for
- * tools marked as mutating. Keep this in step with `codexReviewPrompt`.
- */
 export const CODEX_SUBAGENT_RULES = `You are a subagent in a Pullfrog run. The lead agent owns the run, and the message you received is your whole task.
 - Do only that task. Read with read_file, read-only shell commands, and the get_* and list_* tools.
 - Never call checkout_pr, review_checkpoint or select_mode. Never call a tool that creates, edits, submits, resolves, replies, comments, reacts, pushes or otherwise writes to GitHub.

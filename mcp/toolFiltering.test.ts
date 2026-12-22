@@ -102,7 +102,16 @@ it("authenticates MCP sessions and reserves registered writes for the Codex lead
   try {
     const child = { "x-codex-turn-metadata": { thread_source: "subagent", parent_thread_id: "root" } };
     const write = { name: "set_output", arguments: { value: "published" } };
-    for (const meta of [child, {}, { "x-codex-turn-metadata": { parent_thread_id: "root" } }]) {
+    const lead = { "x-codex-turn-metadata": { thread_id: "root", thread_source: "user" } };
+    expect((await client.callTool({ ...write, _meta: lead })).isError).toBe(true);
+    state.codexLeadThreadId = "root";
+    for (const meta of [
+      child, {}, { "x-codex-turn-metadata": {} },
+      { "x-codex-turn-metadata": { thread_id: "other", thread_source: "user" } },
+      { "x-codex-turn-metadata": { thread_id: "root" } },
+      { "x-codex-turn-metadata": { thread_id: "root", thread_source: "user", parent_thread_id: "root" } },
+      { "x-codex-turn-metadata": { thread_id: "root", thread_source: "subagent" } },
+    ]) {
       const result = await client.callTool({ ...write, _meta: meta });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain(CODEX_SUBAGENT_REFUSAL);
@@ -114,13 +123,13 @@ it("authenticates MCP sessions and reserves registered writes for the Codex lead
     const late = await client.callTool({ name: "read_file", arguments: { path: "package.json" }, _meta: child });
     expect(late.isError).toBe(true);
     expect(JSON.stringify(late.content)).toContain("unread ranges");
-    const result = await client.callTool({ ...write, _meta: { "x-codex-turn-metadata": { thread_id: "root" } } });
+    const result = await client.callTool({ ...write, _meta: lead });
     expect(result.isError).toBeFalsy();
     expect(state.output).toBe("published");
     const refused = await client.callTool({
       name: "create_pull_request_review",
       arguments: { pull_number: 1, body: "test" },
-      _meta: { "x-codex-turn-metadata": { thread_id: "root" } },
+      _meta: lead,
     });
     expect(refused.isError).toBe(true);
     expect(state.reviewRefusal?.error).toContain("placeholder text");

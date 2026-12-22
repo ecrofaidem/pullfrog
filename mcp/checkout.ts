@@ -69,7 +69,6 @@ export function formatFilesWithLineNumbers(files: PullFile[]): FormatFilesResult
       continue;
     }
 
-    // number each code line; hunk headers and "\ No newline at end of file" pass through as-is
     for (const line of parsePatch(file.patch)) {
       const code = line.text.slice(1);
       switch (line.kind) {

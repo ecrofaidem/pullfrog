@@ -6,8 +6,6 @@
  *   computer use, plugins, lifecycle hooks) are turned off in `config.toml`'s
  *   `[features]` table. shell goes through the MCP `shell` tool, which runs
  *   with a filtered, secret-free env.
- * - Review runs can delegate reads. The MCP server checks Codex thread
- *   metadata before running any tool marked as mutating.
  * - the sandbox stays ON (`approval_policy = "never"` rather than
  *   `--dangerously-bypass-approvals-and-sandbox`), so the native `apply_patch`
  *   tool is confined to the workspace even if the agent ignores instructions.
@@ -686,8 +684,6 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   let streamError: string | null = null;
   let lastProviderError: string | null = null;
   let stdoutBuffer = "";
-  // a reconnect announces itself on stdout, so a model at capacity keeps both idle clocks alive
-  // for the whole job (#1903). only a non-`error` event counts as progress here.
   const reconnects = new AbortController();
   let lastProgressAt = performance.now();
 
@@ -815,7 +811,6 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
         log.info(`» turn failed: ${turnError}`);
         return;
       case "error":
-        // codex reports its retries here too ("Reconnecting... 2/5"); a fatal one also exits 1
         streamError = event.message;
         log.info(`» codex error: ${event.message}`);
         const elapsed = performance.now() - lastProgressAt;
@@ -1019,12 +1014,16 @@ function trackSubagents(params: { codexHome: string; model: string | undefined; 
   // only skips older history (the session id is the real filter); file mtimes
   // are tick-granular, so a rollout written at once can predate Date.now().
   const since = Date.now() - 60_000;
-  let rootThreadId: string | undefined;
+  const state = params.toolState;
   const counted = new Map<string, SubagentTokens>();
   const warned = new Set<string>();
-  params.toolState.codexSubagents ??= 0;
-  const read = () => rootThreadId ? readSubagentRollouts({ codexHome: params.codexHome, rootThreadId, since }) : [];
-  setCodexUsageReader(() => rootThreadId ? readWeeklyLimit({ codexHome: params.codexHome, rootThreadId, since }) : null);
+  state.codexSubagents ??= 0;
+  const read = () => state.codexLeadThreadId
+    ? readSubagentRollouts({ codexHome: params.codexHome, rootThreadId: state.codexLeadThreadId, since })
+    : [];
+  setCodexUsageReader(() => state.codexLeadThreadId
+    ? readWeeklyLimit({ codexHome: params.codexHome, rootThreadId: state.codexLeadThreadId, since })
+    : null);
   setSubagentReader(() =>
     read().map(({ label, seconds, status, tokens }) => ({
       label, seconds, status,
@@ -1032,7 +1031,7 @@ function trackSubagents(params: { codexHome: string; model: string | undefined; 
     }))
   );
   return {
-    onThreadStarted: (threadId: string) => { rootThreadId ??= threadId; },
+    onThreadStarted: (threadId: string) => { state.codexLeadThreadId ??= threadId; },
     settle(result: CodexRunResult): CodexRunResult {
       const subagents = read();
       const lost = subagents.filter((agent) => agent.status === "unfinished" && !warned.has(agent.id));
@@ -1042,7 +1041,7 @@ function trackSubagents(params: { codexHome: string; model: string | undefined; 
       }
       const delta = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
       for (const agent of subagents) {
-        if (!counted.has(agent.id)) params.toolState.codexSubagents = (params.toolState.codexSubagents ?? 0) + 1;
+        if (!counted.has(agent.id)) state.codexSubagents = (state.codexSubagents ?? 0) + 1;
         const before = counted.get(agent.id) ?? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
         for (const key of ["input", "cacheRead", "cacheWrite", "output"] as const) delta[key] += agent.tokens[key] - before[key];
         counted.set(agent.id, agent.tokens);

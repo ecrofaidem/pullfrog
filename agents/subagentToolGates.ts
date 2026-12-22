@@ -20,10 +20,6 @@
  * make review impossible, and their mutations are gated by command-arg
  * validation plus the reviewer system prompt (`action/agents/reviewer.ts`).
  *
- * Codex checks the registered tools at the MCP server (mcp/codexSubagentGate.ts).
- * The other harnesses use pre-tool hooks fed this derived list:
- *   - opencode: `tool.execute.before` (action/agents/opencodePlugin.ts)
- *   - claude:   `PreToolUse` settings hook (action/agents/claudePretoolGate.ts)
  * Names are the canonical bare form (the FastMCP tool `name`). Each runtime
  * presents them with a different prefix (`mcp__pullfrog__<name>` for claude,
  * `pullfrog_<name>` for opencode); the hooks strip the prefix before comparing.
