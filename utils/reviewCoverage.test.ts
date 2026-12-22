@@ -270,6 +270,24 @@ describe("review_checkpoint tool", () => {
 
 
 describe("review publication freshness", () => {
+  it("only carries a prior verdict through a verified non-substantive change, including silent dispatches", async () => {
+    const ctx = context("IncrementalReview");
+    planReview(coverage, decisions(), manifest());
+    recordReviewPasses(coverage, coverage.plan!.required.map(pass));
+    coverage.limitation = "A blocking check did not run";
+    const publication = {
+      ...ctx,
+      repo: { owner: "test", name: "repo" },
+      payload: { event: { issue_number: 1, silent: true } },
+      octokit: { rest: { pulls: { get: vi.fn().mockResolvedValue({ data: { head: { sha: coverage.scope.headSha } } }) } } },
+    } as unknown as ToolContext;
+    const post = () => ReportProgressTool(publication).execute({ body: "Formatting changes.", no_review_needed: true }, {} as never);
+    expect(JSON.stringify(await post())).toContain("cannot approve");
+    expect(ctx.toolState.noReviewNeededSha).toBeUndefined();
+    delete coverage.limitation;
+    expect(await post()).not.toHaveProperty("isError", true);
+    expect(ctx.toolState.noReviewNeededSha).toBe(coverage.scope.headSha);
+  });
   it.each(["Review", "IncrementalReview"])("binds every comment completion path to its actual target in %s", async mode => {
     const ctx = context(mode);
     planReview(coverage, decisions(), manifest());

@@ -423,8 +423,11 @@ export function ReportProgressTool(ctx: ToolContext) {
       "Call this at the end of every run with a brief final summary (1-3 sentences) unless the mode guidance instructs otherwise. The current task list is automatically appended in a collapsible section — do not restate individual steps.",
     parameters: ReportProgress,
     execute: execute(async (params) => {
+      if (params.no_review_needed && (ctx.toolState.selectedMode !== "IncrementalReview" || params.target_plan_comment)) {
+        throw new Error("no_review_needed is only valid for a completed incremental review.");
+      }
       if (!issueReview(ctx)) {
-        params.body = await reviewPublicationBody(ctx, params.body, ctx.payload.event.issue_number ?? primaryRepoState(ctx.toolState).issueNumber);
+        params.body = await reviewPublicationBody(ctx, params.body, ctx.payload.event.issue_number ?? primaryRepoState(ctx.toolState).issueNumber, params.no_review_needed);
       }
       // a standalone comment already delivered this run's answer to its own
       // target. writing here too leaves two comments restating each other, and
@@ -461,6 +464,9 @@ export function ReportProgressTool(ctx: ToolContext) {
         reportParams.target_plan_comment = params.target_plan_comment;
       }
       const result = await reportProgress(ctx, reportParams);
+      if (params.no_review_needed && (result.action !== "skipped" || ctx.payload.event.silent)) {
+        ctx.toolState.noReviewNeededSha = primaryRepoState(ctx.toolState).checkoutSha;
+      }
 
       if (result.action === "skipped") {
         return {
@@ -476,7 +482,6 @@ export function ReportProgressTool(ctx: ToolContext) {
 
       if (!params.target_plan_comment) {
         ctx.toolState.finalSummaryWritten = true;
-        if (params.no_review_needed) ctx.toolState.noReviewNeededSha = primaryRepoState(ctx.toolState).checkoutSha;
       }
 
       return {

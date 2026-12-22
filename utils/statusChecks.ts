@@ -1,6 +1,7 @@
 import type { RestEndpointMethodTypes } from "@octokit/rest";
 import type { ToolContext } from "../mcp/server.ts";
 import { primaryRepoState } from "../toolState.ts";
+import { isPullfrog } from "./isPullfrog.ts";
 import { log } from "./cli.ts";
 import { countOutstandingPullfrogThreads } from "./outstandingThreads.ts";
 import {
@@ -10,6 +11,7 @@ import {
   GITHUB_ACTIONS_APP_SLUG,
   parseCheckRunId,
   RUN_STATUS_CHECK_NAME,
+  type RunStatusCheckConclusion,
 } from "./runStatusCheck.ts";
 
 /**
@@ -46,7 +48,7 @@ export async function reportStatusChecks(
   const checkRunId = parseCheckRunId(ctx.payload.checkRun);
   if (checkRunId === undefined && !ctx.payload.runStatusCheck && !ctx.payload.approvalCheck) return;
 
-  const conclusion = params.runSucceeded ? "success" : "failure";
+  const conclusion: RunStatusCheckConclusion = params.runSucceeded ? "success" : "failure";
   const detailsUrl = ctx.runId
     ? `https://github.com/${ctx.repo.owner}/${ctx.repo.name}/actions/runs/${ctx.runId}`
     : undefined;
@@ -55,71 +57,63 @@ export async function reportStatusChecks(
   // re-review's "no new review was warranted" — otherwise reaches nobody.
   const note = event.silent && !approval?.url ? ctx.toolState.lastProgressBody : undefined;
 
+  const { checkoutSha, issueNumber } = primaryRepoState(ctx.toolState);
+  const review = REVIEW_MODES.has(ctx.toolState.selectedMode ?? "");
+  const targetMatches = !issueNumber || issueNumber === pullNumber;
+  const reviewedSha = review && targetMatches ? approval?.sha ?? ctx.toolState.noReviewNeededSha : undefined;
+  const runCheck = {
+    octokit: ctx.octokit,
+    owner: ctx.repo.owner,
+    repo: ctx.repo.name,
+    conclusion,
+    detailsUrl,
+    reviewUrl: approval?.url,
+    note,
+  };
+
   if (checkRunId !== undefined) {
-    await finalizeRunStatusCheck({
-      octokit: ctx.octokit,
-      owner: ctx.repo.owner,
-      repo: ctx.repo.name,
-      checkRunId,
-      conclusion,
-      detailsUrl,
-      reviewUrl: approval?.url,
-      note,
-    })
-      .then(() => log.info(`» finalized ${RUN_STATUS_CHECK_NAME} check (${conclusion})`))
-      .catch((err) => log.debug(`status checks: ${RUN_STATUS_CHECK_NAME} finalize failed: ${err}`));
+    const seededSha = await finalizeRunStatusCheck({ ...runCheck, checkRunId })
+      .then((sha) => {
+        log.info(`» finalized ${RUN_STATUS_CHECK_NAME} check (${conclusion})`);
+        return sha;
+      })
+      .catch((err) => {
+        log.debug(`status checks: ${RUN_STATUS_CHECK_NAME} finalize failed: ${err}`);
+        return undefined;
+      });
+    if (params.runSucceeded && seededSha && reviewedSha && reviewedSha !== seededSha) {
+      await mirrorRunStatusCheck(ctx, { ...runCheck, headSha: reviewedSha }).catch((err) =>
+        log.debug(`status checks: ${RUN_STATUS_CHECK_NAME} mirror failed: ${err}`)
+      );
+    }
   }
 
-  // a re-review that submits no review records no verdict of its own.
-  const carriesApproval = !approval && ctx.toolState.selectedMode === "IncrementalReview";
-  // everything below needs a head sha, which costs an API call — skip it when there is
-  // nothing left to post.
-  const needsApprovalCheck =
-    ctx.payload.approvalCheck && params.runSucceeded && (approval !== undefined || carriesApproval);
-  const needsFallbackRunCheck = ctx.payload.runStatusCheck && checkRunId === undefined;
-  if (!needsApprovalCheck && !needsFallbackRunCheck) return;
-
-  let headSha: string;
-  try {
-    const pr = await ctx.octokit.rest.pulls.get({
-      owner: ctx.repo.owner,
-      repo: ctx.repo.name,
-      pull_number: pullNumber,
-    });
-    headSha = pr.data.head.sha;
-  } catch (err) {
-    log.debug(`status checks: failed to resolve PR #${pullNumber} head sha: ${err}`);
-    return;
+  if (!targetMatches) return;
+  if (ctx.payload.runStatusCheck && checkRunId === undefined) {
+    let headSha = reviewedSha ?? checkoutSha;
+    if (!headSha && !review) {
+      try {
+        const pr = await ctx.octokit.rest.pulls.get({ owner: ctx.repo.owner, repo: ctx.repo.name, pull_number: pullNumber });
+        headSha = pr.data.head.sha;
+      } catch (err) {
+        log.debug(`status checks: failed to resolve PR #${pullNumber} head sha: ${err}`);
+      }
+    }
+    if (headSha && (!review || reviewedSha || !params.runSucceeded)) {
+      await createTerminalRunStatusCheck({ ...runCheck, headSha })
+        .then(() => log.info(`» posted ${RUN_STATUS_CHECK_NAME} check (${conclusion})`))
+        .catch((err) => log.debug(`status checks: ${RUN_STATUS_CHECK_NAME} post failed: ${err}`));
+    }
   }
 
-  if (needsFallbackRunCheck) {
-    await createTerminalRunStatusCheck({
-      octokit: ctx.octokit,
-      owner: ctx.repo.owner,
-      repo: ctx.repo.name,
-      headSha: primaryRepoState(ctx.toolState).checkoutSha ?? headSha,
-      conclusion,
-      detailsUrl,
-      reviewUrl: approval?.url,
-      note,
-    })
-      .then(() => log.info(`» posted ${RUN_STATUS_CHECK_NAME} check (${conclusion})`))
-      .catch((err) => log.debug(`status checks: ${RUN_STATUS_CHECK_NAME} post failed: ${err}`));
-  }
-
-  // only assert an approval verdict when the run cleanly completed. the verdict is
-  // recorded before create_pull_request_review actually submits, so on a failed/crashed
-  // run the review may not have landed — leave pullfrog-approval absent (the next run
-  // resolves it) rather than post a stale verdict.
-  if (!needsApprovalCheck) return;
-
+  if (!ctx.payload.approvalCheck || !params.runSucceeded) return;
   const verdict = approval
-    ? { wouldApprove: approval.wouldApprove, sha: approval.sha ?? headSha, carriedLine: "" }
-    : await carriedApproval(ctx, pullNumber).catch((err) => {
+    ? { wouldApprove: approval.wouldApprove, sha: approval.sha, carriedLine: "" }
+    : ctx.toolState.selectedMode === "IncrementalReview" && await carriedApproval(ctx, pullNumber).catch((err) => {
         log.debug(`status checks: ${APPROVAL_CHECK_NAME} carry-forward failed: ${err}`);
         return undefined;
       });
-  if (!verdict) return;
+  if (!verdict || !verdict.sha) return;
 
   const createParams: RestEndpointMethodTypes["checks"]["create"]["parameters"] = {
     owner: ctx.repo.owner,
@@ -142,6 +136,25 @@ export async function reportStatusChecks(
     .create(createParams)
     .then(() => log.info(`» posted ${APPROVAL_CHECK_NAME} check`))
     .catch((err) => log.debug(`status checks: ${APPROVAL_CHECK_NAME} post failed: ${err}`));
+}
+
+const REVIEW_MODES = new Set(["Review", "IncrementalReview"]);
+
+async function mirrorRunStatusCheck(
+  ctx: ToolContext,
+  params: Parameters<typeof createTerminalRunStatusCheck>[0]
+): Promise<void> {
+  const existing = await ctx.octokit.rest.checks.listForRef({
+    owner: ctx.repo.owner,
+    repo: ctx.repo.name,
+    ref: params.headSha,
+    check_name: RUN_STATUS_CHECK_NAME,
+  });
+  if (existing.data.check_runs.some((run) => run.app?.slug !== GITHUB_ACTIONS_APP_SLUG)) return;
+  await createTerminalRunStatusCheck(params);
+  log.info(
+    `» posted ${RUN_STATUS_CHECK_NAME} check on reviewed head ${params.headSha.slice(0, 7)}`
+  );
 }
 
 /**
@@ -184,7 +197,7 @@ async function latestApprovalConclusion(ctx: ToolContext, ref: string) {
   });
   // a workflow job of the same name posts as GitHub Actions — never a verdict Pullfrog issued.
   const latest = result.data.check_runs
-    .filter((run) => run.app?.slug !== GITHUB_ACTIONS_APP_SLUG)
+    .filter((run) => isPullfrog(run.app?.slug))
     .sort((a, b) => (b.completed_at ?? "").localeCompare(a.completed_at ?? ""))[0];
   return latest?.conclusion ?? undefined;
 }
