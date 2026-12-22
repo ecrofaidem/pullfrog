@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { detect } from "package-manager-detector";
 import { agents } from "./agents/index.ts";
 import { awaitAgentResult } from "./agents/postRun.ts";
-import type { AgentRunContext } from "./agents/shared.ts";
+import { type AgentRunContext, subagentDeadline } from "./agents/shared.ts";
 import { subagentDeniedToolNames } from "./agents/subagentToolGates.ts";
 import { findDanglingPromptToolRefs } from "./external.ts";
 import { reportProgress } from "./mcp/comment.ts";
@@ -1012,7 +1012,9 @@ export async function main(): Promise<MainResult> {
     const deadline = resolveDeadline({ runTimeout, jobLimit: runInfo.jobLimit });
     if (deadline && deadline.at <= Date.now()) throw new Error(deadline.message);
     snapshotGitHooks(process.cwd());
+    if (deadline && isReviewRun(payload)) toolContext.subagentDeadlineAt = subagentDeadline(deadline.at);
     const agentContext: AgentRunContext = {
+      subagentDeadlineAt: toolContext.subagentDeadlineAt,
       checkDocsBudget: docsUpdate?.checkBudget,
       outputRequired: !!outputSchema,
       recoverReview: () => recoverReview(toolContext!),

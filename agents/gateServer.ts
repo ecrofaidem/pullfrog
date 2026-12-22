@@ -25,9 +25,13 @@ import { createServer } from "node:http";
 import { isAuthorized } from "../utils/localAuth.ts";
 import { log } from "../utils/cli.ts";
 import { buildPostRunPrompt, buildReflectionPrompt, collectPostRunIssues, repeatedReviewRefusal } from "./postRun.ts";
-import { type AgentRunContext, hasPostRunIssues, MAX_POST_RUN_RETRIES } from "./shared.ts";
+import { REVIEWER_AGENT_NAME } from "./reviewer.ts";
+import {
+  type AgentRunContext, DISPATCH_TIME_UP, hasPostRunIssues, MAX_POST_RUN_RETRIES, SPECIALIST_BUDGET_MS, SUBAGENT_TIME_UP,
+} from "./shared.ts";
 
 export interface GateServerHandle {
+  trackTask: (event: Record<string, unknown>) => void;
   url: string;
   [Symbol.asyncDispose]: () => Promise<void>;
 }
@@ -37,6 +41,23 @@ export async function startGateServer(ctx: AgentRunContext): Promise<GateServerH
   let blockCount = 0;
   let reflectionDelivered = false;
   let summaryStaleNudged = false;
+  let running = false;
+  const started = new Map<string, number>();
+  let specialistStopped = false;
+
+  function timeRefusal(query: URLSearchParams) {
+    const id = query.get("agent");
+    const now = Date.now();
+    if (ctx.subagentDeadlineAt !== undefined && now >= ctx.subagentDeadlineAt)
+      return id ? SUBAGENT_TIME_UP : DISPATCH_TIME_UP;
+    if (query.get("type") !== REVIEWER_AGENT_NAME) return;
+    if (!id) return specialistStopped ? "A specialist reached its time limit. Complete the review yourself." : undefined;
+    const start = started.get(id) ?? now;
+    started.set(id, start);
+    if (now - start < SPECIALIST_BUDGET_MS) return;
+    specialistStopped = true;
+    return "Your review time is up. Return findings and unread ranges to the lead now.";
+  }
 
   const server = createServer((req, res) => {
     void (async () => {
@@ -44,8 +65,17 @@ export async function startGateServer(ctx: AgentRunContext): Promise<GateServerH
         res.writeHead(401).end();
         return;
       }
+      if (req.method === "GET" && req.url?.startsWith("/pretool?")) {
+        const refusal = timeRefusal(new URLSearchParams(req.url.slice("/pretool?".length)));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ refusal }));
+        return;
+      }
       if (req.method !== "GET" || req.url !== "/gates") {
         res.writeHead(404).end();
+        return;
+      }
+      if (running) {
+        res.writeHead(200, { "content-type": "application/json" }).end('{"block":false}');
         return;
       }
       try {
@@ -102,6 +132,10 @@ export async function startGateServer(ctx: AgentRunContext): Promise<GateServerH
 
   return {
     url,
+    trackTask(event) {
+      if (event.subtype !== "background_tasks_changed" || !Array.isArray(event.tasks)) return;
+      running = event.tasks.some(task => task?.task_type === "local_agent" && task.ambient !== true);
+    },
     [Symbol.asyncDispose]: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

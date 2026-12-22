@@ -90,11 +90,12 @@ describe("MCP server tool registration - integration", () => {
 it("authenticates MCP sessions and reserves registered writes for the Codex lead", async () => {
   const dir = process.cwd();
   const state = initToolState({ owner: "o", name: "r", dir, progressComment: undefined });
-  await using server = await startMcpHttpServer({
+  const ctx = {
     agentId: "codex", codexSubagents: true, toolState: state, tmpdir: dir, modes: [],
     payload: { type: "review", event: { trigger: "unknown" }, shell: "disabled" },
     repo: { owner: "o", name: "r", data: { default_branch: "main" } }, secretDenyPaths: [],
-  } as unknown as ToolContext);
+  } as unknown as ToolContext;
+  await using server = await startMcpHttpServer(ctx);
   const denied = await fetch(server.url, { headers: { accept: "text/event-stream" } });
   expect(denied.status).toBe(401);
   const client = await connectMcpClient(server.url, server.token);
@@ -109,6 +110,10 @@ it("authenticates MCP sessions and reserves registered writes for the Codex lead
     expect(state.output).toBeUndefined();
     const read = await client.callTool({ name: "read_file", arguments: { path: "package.json" }, _meta: child });
     expect(JSON.stringify(read.content)).toContain("pullfrog");
+    ctx.subagentDeadlineAt = Date.now();
+    const late = await client.callTool({ name: "read_file", arguments: { path: "package.json" }, _meta: child });
+    expect(late.isError).toBe(true);
+    expect(JSON.stringify(late.content)).toContain("unread ranges");
     const result = await client.callTool({ ...write, _meta: { "x-codex-turn-metadata": { thread_id: "root" } } });
     expect(result.isError).toBeFalsy();
     expect(state.output).toBe("published");

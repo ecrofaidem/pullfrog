@@ -1,4 +1,6 @@
 import type { FastMCP } from "fastmcp";
+import { SUBAGENT_TIME_UP } from "../agents/shared.ts";
+import type { ToolContext } from "./server.ts";
 import { handleToolError } from "./shared.ts";
 
 /** a JSON-RPC request as the SDK hands it to a handler, before any schema parses it */
@@ -30,6 +32,7 @@ function fromRootThread(request: RawRequest): boolean {
 export function gateCodexSubagents(params: {
   server: FastMCP;
   mutating: ReadonlySet<string>;
+  ctx: ToolContext;
 }): void {
   params.server.on("connect", (event) => {
     // biome-ignore lint/complexity/useLiteralKeys: bracket access is how TS reaches the SDK's private map
@@ -39,8 +42,11 @@ export function gateCodexSubagents(params: {
       throw new Error("codex subagent gate: the MCP session registered no tools/call handler");
     handlers.set("tools/call", (request, extra) => {
       const name = request.params?.name;
-      if (typeof name === "string" && params.mutating.has(name) && !fromRootThread(request)) {
-        return Promise.resolve(handleToolError(CODEX_SUBAGENT_REFUSAL));
+      if (!fromRootThread(request)) {
+        if (typeof name === "string" && params.mutating.has(name))
+          return Promise.resolve(handleToolError(CODEX_SUBAGENT_REFUSAL));
+        if (params.ctx.subagentDeadlineAt !== undefined && Date.now() >= params.ctx.subagentDeadlineAt)
+          return Promise.resolve(handleToolError(SUBAGENT_TIME_UP));
       }
       return callTool(request, extra);
     });

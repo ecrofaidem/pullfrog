@@ -62,6 +62,7 @@ import { CheckoutRepoTool, ListReposTool } from "./xrepo.ts";
 export interface ToolContext {
   agentId: AgentId;
   codexSubagents?: boolean;
+  subagentDeadlineAt?: number;
   codenav?: boolean;
   repo: RunContextData["repo"];
   payload: ResolvedPayload;
@@ -271,7 +272,7 @@ async function tryStartMcpServer(
   addTools(ctx, server, tools);
   if (ctx.agentId === "codex" && ctx.codexSubagents) {
     const mutating = new Set(tools.filter((tool) => tool.mutates).map((tool) => tool.name));
-    gateCodexSubagents({ server, mutating });
+    gateCodexSubagents({ server, mutating, ctx });
   }
 
   try {

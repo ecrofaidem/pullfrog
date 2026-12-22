@@ -50,7 +50,7 @@
  */
 
 import { formatMcpToolRef } from "../external.ts";
-import type { AgentRunContext } from "./shared.ts";
+import { type AgentRunContext, DISPATCH_TIME_UP, SUBAGENT_TIME_UP } from "./shared.ts";
 
 export const PULLFROG_BUS_EVENT_TYPE = "pullfrog_bus_event" as const;
 
@@ -225,6 +225,10 @@ export default async function pullfrogSubagentGatePlugin() {
       }
       if (!sessionID || !tool) return;
       if (orchestratorSessionID === undefined) orchestratorSessionID = sessionID;
+      if (Date.now() >= ${ctx.subagentDeadlineAt ?? "Infinity"}) {
+        if (sessionID !== orchestratorSessionID) throw new Error(${JSON.stringify(SUBAGENT_TIME_UP)});
+        if (tool === "task") throw new Error(${JSON.stringify(DISPATCH_TIME_UP)});
+      }
       if (sessionID === orchestratorSessionID) return;
       const bare = stripPullfrogPrefix(tool);
       if (!SUBAGENT_DENIED_TOOLS.has(bare)) return;
