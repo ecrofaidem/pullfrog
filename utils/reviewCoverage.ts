@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { writeFileIfChanged } from "./stableWrite.ts";
 import { isAbsolute, relative, resolve } from "node:path";
 import { type } from "arktype";
+import { isIssueTarget } from "../external.ts";
 import type { ToolContext } from "../mcp/server.ts";
 import { runSandboxed } from "../mcp/shell.ts";
 import { filterEnv } from "./secrets.ts";
@@ -194,6 +195,12 @@ export function missingReviewPasses(coverage: ReviewCoverage | undefined): strin
   if (!coverage) return ["checkout_pr"];
   if (!coverage.plan) return ["review plan"];
   return [...coverage.plan.required.filter(id => coverage.passes[id]?.status !== "completed"), ...(hasUnreadReviewDiff(coverage) ? ["diff reading"] : [])];
+}
+
+export function issueReview(ctx: Pick<ToolContext, "payload" | "toolState">): boolean {
+  if (ctx.toolState.selectedMode !== "Review" || ctx.payload.type === "review" || ctx.payload.type === "incremental_review" || !isIssueTarget(ctx.payload.event)) return false;
+  const repo = primaryRepoState(ctx.toolState);
+  return !repo.checkoutSha && !repo.reviewCoverage && !ctx.toolState.reviewDraft && !ctx.toolState.review;
 }
 
 export function isCodexReview(ctx: Pick<ToolContext, "agentId" | "toolState">): boolean {

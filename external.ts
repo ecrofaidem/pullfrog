@@ -386,6 +386,11 @@ export type PayloadEvent =
   | ImplementPlanEvent
   | UnknownEvent;
 
+export function isIssueTarget(event: PayloadEvent): boolean {
+  return event.issue_number !== undefined && !event.is_pr && !event.branch &&
+    ["issue_comment_created", "issues_opened", "issues_assigned", "issues_labeled"].includes(event.trigger);
+}
+
 /**
  * cross-repo intent + resolved access sets, computed server-side from the
  * `--xrepo` flag and the triggerer's own GitHub access. absent on every
