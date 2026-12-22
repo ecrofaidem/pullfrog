@@ -1,11 +1,13 @@
-import { parsePatch } from "./patch.ts";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
 import type { ToolContext } from "../mcp/server.ts";
 import { log } from "./cli.ts";
+import { prefetchPromisedObjects, trustedGit } from "./gitAuth.ts";
+import { parsePatch } from "./patch.ts";
 import { resolveEnv } from "./secrets.ts";
+import { exitStatus } from "./subprocess.ts";
 
 type PullFile = RestEndpointMethodTypes["pulls"]["listFiles"]["response"]["data"][number];
 
@@ -333,16 +335,24 @@ function consumeGrepChunk(params: {
   }
 }
 
-async function lookupReferences(params: LookupReferencesParams) {
+async function lookupReferences(ctx: ToolContext, params: LookupReferencesParams) {
   const buckets = emptyBuckets(params.candidates);
   if (params.candidates.length === 0) return { buckets, error: undefined };
+
+  try {
+    await prefetchPromisedObjects({
+      token: ctx.gitToken, refreshGitToken: ctx.refreshGitToken, signal: params.signal, revs: [params.treeish],
+    });
+  } catch (error) {
+    return { buckets, error: `head tree fetch failed: ${error}` };
+  }
 
   // ONE alternation, not an `-e` per atom: after every matching line git's look-ahead rescans each
   // pattern to EOF, so one absent atom made the grep quadratic (20+ min on a 644 MB tree, #1468).
   // atoms are word characters only, so they need no escaping.
   const pattern = params.candidates.map((candidate) => candidate.atom).join("|");
   const child = spawn(
-    "git",
+    trustedGit(),
     [
       "grep",
       "--no-color",
@@ -376,6 +386,10 @@ async function lookupReferences(params: LookupReferencesParams) {
       treeish: params.treeish,
     });
   });
+  let stderrHead = "";
+  child.stderr.once("data", (chunk: Buffer) => {
+    stderrHead = chunk.toString("utf8").trim().split("\n").slice(0, 2).join(" ");
+  });
   child.stderr.resume();
   const status = await new Promise<number | null>((resolve) => {
     child.once("error", (error) => {
@@ -383,11 +397,11 @@ async function lookupReferences(params: LookupReferencesParams) {
       spawnError = error.cause instanceof Error ? error.cause.message : error.message;
       resolve(null);
     });
-    child.once("close", resolve);
+    child.once("close", (code, signal) => resolve(exitStatus(code, signal)));
   });
 
   if (spawnError || (status !== 0 && status !== 1)) {
-    const error = spawnError ?? `git grep exit ${status ?? "unknown"}`;
+    const error = spawnError ?? `git grep exit ${status ?? "unknown"}: ${stderrHead}`;
     log.warning(`» change impact lookup failed: ${error}`);
     return { buckets: emptyBuckets(params.candidates), error };
   }
@@ -486,7 +500,7 @@ export async function createChangeImpactArtifact(
   params: CreateChangeImpactParams
 ): Promise<ChangeImpactResult> {
   const candidates = getCandidates(params.files);
-  const lookup = await lookupReferences({
+  const lookup = await lookupReferences(ctx, {
     candidates: candidates.selected,
     addedLines: candidates.addedLines,
     treeish: params.headSha,

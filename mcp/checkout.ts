@@ -1,8 +1,8 @@
-import { parsePatch } from "../utils/patch.ts";
 import { createHash } from "node:crypto";
 import { statSync, unlinkSync } from "node:fs";
 import { replaceFileIfChanged, writeFileIfChanged } from "../utils/stableWrite.ts";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Octokit, RestEndpointMethodTypes } from "@octokit/rest";
 import { type } from "arktype";
 import * as yes from "yes";
@@ -10,10 +10,11 @@ import { primaryRepoState, type RepoToolState, requireRepoState } from "../toolS
 import { createChangeImpactArtifact } from "../utils/changeImpact.ts";
 import { log } from "../utils/cli.ts";
 import { countLines, createDiffCoverageState } from "../utils/diffCoverage.ts";
-import { $git, $gitFetchWithDeepen, DEEPEN_RETRY_DEPTH } from "../utils/gitAuth.ts";
+import { $gitFetchWithDeepen, prefetchPromisedObjects, WORKING_TREE_GIT_ENV } from "../utils/gitAuth.ts";
 import { staleInstallNote } from "./dependencies.ts";
 import { executeLifecycleHook } from "../utils/lifecycle.ts";
-import { computeIncrementalDiff } from "../utils/rangeDiff.ts";
+import { parsePatch } from "../utils/patch.ts";
+import { computeIncrementalDiff, type IncrementalDiffResult } from "../utils/rangeDiff.ts";
 import { createReviewCoverage, isCodexReview } from "../utils/reviewCoverage.ts";
 import { createReviewReadState, fetchReviewReceipt } from "../utils/reviewResume.ts";
 import { $ } from "../utils/shell.ts";
@@ -207,114 +208,140 @@ export type PrData = {
   maintainerCanModify: boolean;
 };
 
-type EnsureBeforeShaParams = {
-  sha: string;
-  octokit: Octokit;
-  owner: string;
-  repo: string;
-  gitToken: string;
-  refreshGitToken?: ((stale: string) => Promise<string>) | undefined;
-  isShallow: boolean;
-  isFork: boolean;
-  signal: AbortSignal;
-};
+async function fetchMissingCommits(
+  ctx: ToolContext,
+  params: { shas: string[]; signal: AbortSignal }
+): Promise<void> {
+  if (!params.shas.every(sha => /^[a-f0-9]{40,64}$/.test(sha))) throw new Error("Invalid revision");
+  const missing = [...new Set(params.shas)].filter((sha) => !hasLocalCommit(sha));
+  if (missing.length === 0) return;
+  const isShallow =
+    $("git", ["rev-parse", "--is-shallow-repository"], { log: false }).trim() === "true";
+  const before = objectStoreSize();
+  const startedAt = Date.now();
+  await $gitFetchWithDeepen(
+    ["--no-tags", ...(isShallow ? ["--depth=1"] : []), "origin", ...missing],
+    { token: ctx.gitToken, refreshGitToken: ctx.refreshGitToken, signal: params.signal },
+    `previous revision ${missing.map((sha) => sha.slice(0, 7)).join(" ")}`
+  );
+  const after = objectStoreSize();
+  log.info(
+    `» previous revision fetch: ${after.objects - before.objects} objects, ${after.kib - before.kib} KiB in ${Math.round((Date.now() - startedAt) / 1000)}s`
+  );
+}
 
-type CreateTempBranchParams = {
-  octokit: Octokit;
-  owner: string;
-  repo: string;
-  ref: string;
-  sha: string;
-};
-
-async function createTempBranch(params: CreateTempBranchParams) {
-  const response = await params.octokit.rest.git.createRef({
-    owner: params.owner,
-    repo: params.repo,
-    ref: `refs/heads/${params.ref}`,
-    sha: params.sha,
-  });
+function objectStoreSize() {
+  const stats = Object.fromEntries(
+    $("git", ["count-objects", "-v"], { log: false })
+      .trim()
+      .split("\n")
+      .map((line) => line.split(": "))
+  );
   return {
-    data: response.data,
-    async [Symbol.asyncDispose]() {
-      try {
-        await params.octokit.rest.git.deleteRef({
-          owner: params.owner,
-          repo: params.repo,
-          ref: `heads/${params.ref}`,
-        });
-        log.debug(`» deleted temp branch ${params.ref}`);
-      } catch (e) {
-        log.debug(
-          `» failed to delete temp branch ${params.ref}: ${e instanceof Error ? e.message : String(e)}`
-        );
-      }
-    },
+    objects: Number(stats.count) + Number(stats["in-pack"]),
+    kib: Number(stats.size) + Number(stats["size-pack"]),
   };
 }
 
-async function ensureBeforeShaReachable(params: EnsureBeforeShaParams): Promise<boolean> {
-  try {
-    $("git", ["cat-file", "-t", params.sha], { log: false });
-    log.debug(`» before_sha ${params.sha.slice(0, 7)} is reachable`);
-    return true;
-  } catch {
-    // not available locally — create a temporary branch to fetch it
-  }
-  if (params.isFork) return false;
 
-  const tempBranch = `pullfrog/tmp/${params.sha.slice(0, 12)}`;
+const FORMER_BASE_TIPS_QUERY = `
+  query ($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        timelineItems(itemTypes: [BASE_REF_FORCE_PUSHED_EVENT], last: 10) {
+          nodes { ... on BaseRefForcePushedEvent { beforeCommit { oid } } }
+        }
+      }
+    }
+  }
+`;
+
+type FormerBaseTipsResponse = {
+  repository: {
+    pullRequest: {
+      timelineItems: { nodes: { beforeCommit: { oid: string } | null }[] };
+    };
+  };
+};
+
+async function getFormerBaseTips(ctx: ToolContext, pullNumber: number): Promise<string[]> {
   try {
-    log.debug(`» before_sha ${params.sha.slice(0, 7)} not reachable, creating temp branch...`);
-    await using _ref = await createTempBranch({
-      octokit: params.octokit,
-      owner: params.owner,
-      repo: params.repo,
-      sha: params.sha,
-      ref: tempBranch,
+    const response = await ctx.octokit.graphql<FormerBaseTipsResponse>(FORMER_BASE_TIPS_QUERY, {
+      owner: ctx.repo.owner,
+      repo: ctx.repo.name,
+      number: pullNumber,
     });
-    // NOT `--depth=1`: that lands `beforeSha` as a brand-new shallow root with
-    // zero ancestry, which is strictly worse than not fetching it — `cat-file`
-    // then succeeds, so nothing retries, while every `merge-base` against it
-    // fails and the incremental diff silently never computes. 174 of 744
-    // IncrementalReview runs lost their delta this way (#1139).
-    // `DEEPEN_RETRY_DEPTH` is this repo's existing "clears the merge base on
-    // most real-world PRs without downloading full history" bound.
-    await $gitFetchWithDeepen(
-      [
-        "--no-tags",
-        ...(params.isShallow ? [`--depth=${DEEPEN_RETRY_DEPTH}`] : []),
-        "origin",
-        tempBranch,
-      ],
-      { token: params.gitToken, refreshGitToken: params.refreshGitToken, signal: params.signal },
-      `before_sha temp branch ${tempBranch}`
+    return response.repository.pullRequest.timelineItems.nodes.flatMap((node) =>
+      node.beforeCommit ? [node.beforeCommit.oid] : []
     );
-    log.debug(`» fetched before_sha via temp branch ${tempBranch}`);
-    return true;
-  } catch (e) {
-    log.debug(`» failed to fetch before_sha: ${e instanceof Error ? e.message : String(e)}`);
-    return false;
+  } catch (error) {
+    log.warning(
+      `» former base tips unavailable: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return [];
   }
 }
 
-/**
- * Is this commit object present locally? `merge-base` failing does NOT tell us
- * which case we are in — a missing object and a missing common ancestor collapse
- * into the same `sh -c` failure — and `git diff-tree` needs the object too. So
- * ask directly before recommending it. See #1139.
- */
-function hasLocalCommit(sha: string | undefined): boolean {
-  if (!sha) return false;
+
+function localMergeBase(base: string, sha: string): string | undefined {
   try {
-    return $("git", ["cat-file", "-t", sha], { log: false }).trim() === "commit";
+    return $("git", ["merge-base", base, sha], { log: false }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function previousMergeBase(ctx: ToolContext, pr: PrData, sha: string, base: string, priorBase: string | undefined) {
+  const local = hasLocalCommit(sha) && hasLocalCommit(priorBase ?? base) ? localMergeBase(priorBase ?? base, sha) : undefined;
+  if (local && priorBase) return local;
+  const compare = async (tip: string) => {
+    const { data } = await ctx.octokit.rest.repos.compareCommits({
+      owner: ctx.repo.owner, repo: ctx.repo.name, base: tip, head: sha, per_page: 1,
+    });
+    return { base: data.merge_base_commit.sha, commits: data.ahead_by };
+  };
+  if (priorBase) return (await compare(priorBase)).base;
+  const former = await getFormerBaseTips(ctx, pr.number);
+  if (!former.length && local) return local;
+  const candidates = await Promise.all([...new Set([base, ...former])].map(tip => compare(tip).catch(() => undefined)));
+  const best = candidates.filter(c => c !== undefined).sort((a, b) => a.commits - b.commits)[0];
+  if (!best) throw new Error("Cannot determine the previous merge base");
+  return best.base;
+}
+
+async function incrementalDiff(ctx: ToolContext, params: {
+  pr: PrData; beforeSha: string; base: string; priorBase: string | undefined; newBase: string; signal: AbortSignal;
+}): Promise<IncrementalDiffResult> {
+  const { pr, beforeSha, base, priorBase, newBase, signal } = params;
+  if (beforeSha === pr.headSha) return { status: "empty" };
+  try {
+    if (!/^[a-f0-9]{40,64}$/.test(beforeSha)) throw new Error("Invalid previous revision");
+    const oldBase = await previousMergeBase(ctx, pr, beforeSha, base, priorBase);
+    await fetchMissingCommits(ctx, { shas: [beforeSha, oldBase], signal });
+    return await computeIncrementalDiff({
+      beforeSha, headSha: pr.headSha, oldBase, newBase,
+      prefetch: (revs, paths) => prefetchPromisedObjects({
+        revs, paths, token: ctx.gitToken, refreshGitToken: ctx.refreshGitToken, signal,
+      }),
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    const reason = error instanceof Error ? error.message : String(error);
+    log.warning(`» previous revision ${beforeSha.slice(0, 7)} unavailable: ${reason}`);
+    return { status: "unavailable", reason };
+  }
+}
+
+function hasLocalCommit(sha: string | undefined): boolean {
+  if (!sha || !/^[a-f0-9]{40,64}$/.test(sha)) return false;
+  try {
+    return $("git", ["cat-file", "-t", sha], { log: false, env: { GIT_NO_LAZY_FETCH: "1" } }).trim() === "commit";
   } catch {
     return false;
   }
 }
 
 type CheckoutPrBranchParams = GitContext & {
-  beforeSha?: string | undefined;
   /** aborts the in-flight fetch (SIGTERM, so git removes its own locks) when the tool deadline fires */
   signal: AbortSignal;
 };
@@ -424,8 +451,8 @@ async function abortIfPullRequestMoved(args: {
 export async function checkoutPrBranch(
   pr: PrData,
   params: CheckoutPrBranchParams
-): Promise<{ hookWarning?: string | undefined }> {
-  const { octokit, owner, name, gitToken, refreshGitToken, toolState, beforeSha, signal } = params;
+): Promise<{ hookWarning?: string | undefined; base: string; mergeBase: string }> {
+  const { octokit, owner, name, gitToken, refreshGitToken, toolState, signal } = params;
 
   // SECURITY: PR ref names come from GitHub and are attacker-controlled on
   // forks (the PR author picks headRef freely, and baseRef could be a
@@ -450,6 +477,11 @@ export async function checkoutPrBranch(
   cleanupStaleGitLocks();
 
   const isFork = pr.headRepoFullName !== pr.baseRepoFullName;
+  const forkUrl = `${new URL(process.env.GITHUB_SERVER_URL || "https://github.com").origin}/${pr.headRepoFullName}.git`;
+
+  delete repoState.checkoutSha;
+  delete repoState.pushDest;
+  delete repoState.pushUrl;
 
   // always use pr-{number} as local branch name for consistency
   // this avoids naming conflicts and makes push config simpler
@@ -458,150 +490,71 @@ export async function checkoutPrBranch(
   const isShallow =
     $("git", ["rev-parse", "--is-shallow-repository"], { log: false }).trim() === "true";
 
-  repoState.checkoutSha = $("git", ["rev-parse", "HEAD"], { log: false }).trim();
-  const alreadyOnBranch = repoState.checkoutSha === pr.headSha;
-
-  // fetch base branch so origin/<base> exists for diff operations.
-  // wrap with deepen-retry: on shallow clones (the actions/checkout default
-  // is depth=1), repos with deep PR ancestry can't reach the baseRef tip in
-  // a single round trip, surfacing as `Could not read <sha>` / `remote did
-  // not send all necessary objects` (issue #656).
-  log.debug(`» fetching base branch (${pr.baseRef})...`);
+  const tipOnly = isShallow && $("git", ["rev-list", "--max-count=2", "--count", "--all"], { log: false }).trim() === "1"
+    ? ["--depth=1"] : [];
+  const auth = { token: gitToken, refreshGitToken, signal };
+  const baseRef = `refs/remotes/origin/${pr.baseRef}`;
   await $gitFetchWithDeepen(
-    ["--no-tags", "origin", pr.baseRef],
-    { token: gitToken, refreshGitToken, signal },
-    `base branch ${pr.baseRef}`
+    ["--no-tags", ...tipOnly, "origin", `+refs/heads/${pr.baseRef}:${baseRef}`],
+    auth, `base branch ${pr.baseRef}`
   );
-
-  // alreadyOnBranch only matches for repeated checkout_pr calls for the same PR in one session
-  // (without the tip moving), or if an external setup already checked out the PR head.
-  // normal PR-triggered runs won't match here — actions/checkout lands on a synthesized
-  // merge commit whose SHA differs from pr.headSha.
-  //
-  // so the fetch+checkout block below will almost always execute, and the fetched HEAD
-  // might differ from pr.headSha. the repo state's checkoutSha is set after to capture the actual SHA.
-  if (!alreadyOnBranch) {
-    // checkout base branch first to avoid "refusing to fetch into current branch" error
-    // -B creates or resets the branch to match origin/baseBranch
-    $("git", ["checkout", "-B", pr.baseRef, `origin/${pr.baseRef}`], { log: false });
-
-    // fetch PR branch using pull/{n}/head refspec (works for both fork and same-repo PRs).
-    // two transient classes wrap this fetch:
-    //   - shallow-unreachable (`Could not read <sha>` etc.) — handled by the
-    //     inner `$gitFetchWithDeepen` deepen-retry (one shot, see issue #656)
-    //   - pull/N/head webhook race (`couldn't find remote ref pull/N/head`) —
-    //     handled by the outer retry below (see issue #591)
-    log.debug(`» fetching PR #${pr.number} (${localBranch})...`);
+  const base = $("git", ["rev-parse", baseRef], { log: false }).trim();
+  if (!hasLocalCommit(pr.headSha)) {
+    const target = `refs/remotes/pullfrog/pr-${pr.number}`;
+    const fetchHead = (ref: string) => $gitFetchWithDeepen(
+      ["--no-tags", ...tipOnly, "origin", `+${ref}:${target}`], auth, `PR #${pr.number}`
+    );
     await yes.mutation({
       run: async () => {
         try {
-          await $gitFetchWithDeepen(
-            ["--no-tags", "origin", `+pull/${pr.number}/head:${localBranch}`],
-            { token: gitToken, refreshGitToken, signal },
-            `PR #${pr.number}`
-          );
-        } catch (e) {
-          // on the webhook race, check whether the PR still matches what we
-          // dispatched on. if it's been closed/merged or the head SHA moved,
-          // no amount of retrying will populate the expected ref — surface a
-          // clean abort error instead of burning the full retry budget.
-          const msg = e instanceof Error ? e.message : String(e);
-          if (PULL_REF_MISSING_PATTERN.test(msg)) {
-            await abortIfPullRequestMoved({ octokit, owner, repo: name, pr });
-          }
-          throw e;
+          await fetchHead(`pull/${pr.number}/head`);
+        } catch (error) {
+          if (!PULL_REF_MISSING_PATTERN.test(String(error))) throw error;
+          await abortIfPullRequestMoved({ octokit, owner, repo: name, pr });
+          await fetchHead(pr.headSha).catch(() => { throw error; });
         }
       },
-      retry: (error, attempt) =>
-        PULL_REF_MISSING_PATTERN.test(error instanceof Error ? error.message : String(error))
-          ? yes.delay(PULL_REF_RETRY_DELAYS_MS, attempt)
-          : -1,
+      retry: (error, attempt) => PULL_REF_MISSING_PATTERN.test(String(error))
+        ? yes.delay(PULL_REF_RETRY_DELAYS_MS, attempt) : -1,
       name: `pull/${pr.number}/head fetch`,
     })();
-
-    // checkout the branch
-    $("git", ["checkout", localBranch], { log: false });
-    log.debug(`» checked out PR #${pr.number}`);
-    // make sure checkoutSha is set to the actual checked-out SHA (which might be different from pr.headSha)
-    repoState.checkoutSha = $("git", ["rev-parse", "HEAD"], { log: false }).trim();
+    if ($("git", ["rev-parse", target], { log: false }).trim() !== pr.headSha) {
+      log.warning(`» stale pull ref for #${pr.number}, fetching ${pr.headSha.slice(0, 7)} directly`);
+      await fetchHead(pr.headSha);
+    }
   }
-
-  const beforeShaReachable = beforeSha
-    ? await ensureBeforeShaReachable({
-        sha: beforeSha,
-        octokit,
-        owner,
-        repo: name,
-        gitToken,
-        refreshGitToken,
-        isShallow,
-        isFork,
-        signal,
-      })
-    : false;
-
-  // compute deepen depth for shallow clones. actions/checkout uses depth=1
-  // by default, which breaks rebase/log because git can't find the merge base.
-  // use the GitHub compare API to fetch exactly enough history.
-  // computed after checkout so compareCommits uses the actual checked-out SHA.
-  if (isShallow) {
-    let deepenDepth = 0;
+  let mergeBase = localMergeBase(base, pr.headSha);
+  if (isShallow && !mergeBase) {
+    let depth = 1000;
+    let expected: string | undefined;
     try {
-      // ahead_by = PR commits past merge base, behind_by = base commits past merge base.
-      // --deepen extends ALL shallow roots equally (can't deepen a single branch),
-      // so we need the max across both the PR head and before_sha to ensure all
-      // three points (base, head, before_sha) reach the merge base in a single deepen call.
-      const [prComparison, beforeShaComparison] = await Promise.all([
-        octokit.rest.repos.compareCommits({
-          owner,
-          repo: name,
-          base: pr.baseRef,
-          head: repoState.checkoutSha,
-        }),
-        beforeSha && beforeShaReachable
-          ? octokit.rest.repos.compareCommits({
-              owner,
-              repo: name,
-              base: pr.baseRef,
-              head: beforeSha,
-            })
-          : undefined,
-      ]);
-      deepenDepth =
-        Math.max(
-          prComparison.data.ahead_by,
-          prComparison.data.behind_by,
-          beforeShaComparison?.data.ahead_by ?? 0,
-          beforeShaComparison?.data.behind_by ?? 0
-        ) + 10;
-      log.debug(
-        `» PR: ${prComparison.data.ahead_by} ahead / ${prComparison.data.behind_by} behind` +
-          (beforeShaComparison
-            ? `, before_sha: ${beforeShaComparison.data.ahead_by} ahead / ${beforeShaComparison.data.behind_by} behind`
-            : "") +
-          `, deepen by ${deepenDepth}`
-      );
-    } catch {
-      deepenDepth = 1000;
-      log.debug(`» compare API failed, falling back to --deepen=${deepenDepth}`);
-    }
-    // deepen after both branches are fetched so the merge base is reachable from both sides
-    if (deepenDepth) {
-      log.debug(`» deepening by ${deepenDepth} to reach merge base...`);
-      await $git("fetch", [`--deepen=${deepenDepth}`, "--no-tags", "origin"], {
-        token: gitToken,
-        signal,
+      const { data } = await octokit.rest.repos.compareCommits({
+        owner, repo: name, base, head: pr.headSha, per_page: 1,
       });
+      depth = Math.max(data.ahead_by, data.behind_by) + 10;
+      expected = data.merge_base_commit.sha;
+    } catch (error) {
+      log.warning(`» compare unavailable, deepening by ${depth}: ${error}`);
     }
+    await $gitFetchWithDeepen(
+      [`--deepen=${depth}`, "--no-tags", "origin", base, pr.headSha], auth, "PR merge base"
+    );
+    mergeBase = localMergeBase(base, pr.headSha);
+    if (expected && expected !== mergeBase) throw new Error("The shallow checkout does not contain the expected PR merge base");
   }
+  if (!mergeBase) throw new Error("Cannot establish a merge base for the PR");
+  await prefetchPromisedObjects({ ...auth, revs: [mergeBase, pr.headSha] });
+  signal.throwIfAborted();
+  const dirty = $("git", ["status", "--porcelain"], { log: false }).trim();
+  if (dirty) throw new Error("The working tree changed during fetch. Wait for prep to finish or save your work before retrying checkout_pr.");
+  $("git", ["checkout", "-B", localBranch, pr.headSha], { log: false, env: WORKING_TREE_GIT_ENV });
+  const actual = $("git", ["rev-parse", "HEAD"], { log: false }).trim();
+  if (actual !== pr.headSha) throw new Error(`Expected checkout of ${pr.headSha}, got ${actual}`);
+  repoState.checkoutSha = actual;
 
-  // configure push remote for this branch
-  // NOTE: This always runs regardless of alreadyOnBranch, because setupGit doesn't configure
-  // fork remotes. This ensures fork PRs can push even when checkout_pr is called after setupGit.
   if (isFork) {
     const remoteName = `pr-${pr.number}`;
     // SECURITY: fork URL without token - auth is injected via GIT_ASKPASS in $git()
-    const forkUrl = `https://github.com/${pr.headRepoFullName}.git`;
 
     // add fork as a named remote (suppress logging to avoid "error: remote already exists" spam)
     try {
@@ -642,7 +595,7 @@ export async function checkoutPrBranch(
   // update repo state
   repoState.issueNumber = pr.number;
   if (isFork) {
-    repoState.pushUrl = `https://github.com/${pr.headRepoFullName}.git`;
+    repoState.pushUrl = forkUrl;
   }
 
   // store push destination so push_branch can use it directly
@@ -666,7 +619,7 @@ export async function checkoutPrBranch(
     shell: params.shell,
     normalizeWorkingTreeAfter: true,
   });
-  return { hookWarning: postCheckoutHook.warning };
+  return { hookWarning: postCheckoutHook.warning, base, mergeBase };
 }
 
 /**
@@ -745,6 +698,57 @@ export function CheckoutPrTool(ctx: ToolContext) {
     pull_number: number,
     signal: AbortSignal
   ): Promise<CheckoutPrResult> => {
+    const status = () => $("git", ["status", "--porcelain"], { log: false }).trim();
+    const install = ctx.toolState.dependencyInstallation;
+    let dirty = status();
+    if (dirty && install?.status === "in_progress" && install.promise) {
+      const deadline = new AbortController();
+      try {
+        await Promise.race([
+          install.promise.catch(() => {}),
+          sleep(60_000, undefined, { signal: AbortSignal.any([signal, deadline.signal]) }),
+        ]);
+      } finally {
+        deadline.abort();
+      }
+      dirty = status();
+      if (dirty && install.status === "in_progress") {
+        throw new Error("Dependencies are still installing. Call await_dependency_installation and retry checkout_pr. Leave the modified files alone.");
+      }
+    }
+    if (dirty) {
+      throw new Error(
+        `cannot checkout PR #${pull_number} while the working tree has uncommitted changes. ` +
+          `commit (then push if needed), or discard with \`git restore --staged --worktree .\` / \`git clean -fd\` before retrying. ` +
+          `this refusal is unconditional — even re-checking-out the PR you're already on is refused, ` +
+          `because shared-working-tree subagents make carry-forward edits unsafe. dirty paths:\n${dirty}`
+      );
+    }
+
+    const initialHead = primaryRepoState(ctx.toolState).initialHead;
+    if (initialHead) {
+      const currentHead = captureInitialHead(process.cwd());
+      const targetBranch = `pr-${pull_number}`;
+      const onTarget = currentHead.kind === "branch" && currentHead.name === targetBranch;
+      const onInitial = headsEqual(currentHead, initialHead);
+      if (!onTarget && !onInitial) {
+        const recoverCmd =
+          initialHead.kind === "branch"
+            ? `git checkout ${initialHead.name}`
+            : `git checkout ${initialHead.sha}`;
+        throw new Error(
+          `cannot checkout PR #${pull_number} from ${describeHead(currentHead)}. ` +
+            `the only sanctioned HEAD positions for checkout_pr are the run-entry HEAD ` +
+            `(${describeHead(initialHead)}) or the target PR's branch (\`${targetBranch}\`, idempotent re-checkout). ` +
+            `recover with \`${recoverCmd}\` first — if that would carry uncommitted ` +
+            `work along, commit or discard it (\`git restore --staged --worktree .\` / \`git clean -fd\`) before switching. ` +
+            `routing around this via the \`git\` tool's \`checkout\`/\`switch\` subcommands is not sanctioned: ` +
+            `this guard exists to prevent the shared-working-tree cross-PR clobber pattern from the ` +
+            `zed-industries/cloud (2026-05-18) incident.`
+        );
+      }
+    }
+
     const prResponse = await ctx.octokit.rest.pulls.get({
       owner: ctx.repo.owner,
       repo: ctx.repo.name,
@@ -785,7 +789,6 @@ export function CheckoutPrTool(ctx: ToolContext) {
       toolState: ctx.toolState,
       shell: ctx.payload.shell,
       postCheckoutScript: ctx.postCheckoutScript,
-      beforeSha: primary.beforeSha,
       signal,
     });
 
@@ -798,7 +801,13 @@ export function CheckoutPrTool(ctx: ToolContext) {
 
     const checkoutSha = primary.checkoutSha;
     if (!checkoutSha) throw new Error("checkout completed without a resolved HEAD SHA");
+    if (checkoutResult.base !== prResponse.data.base.sha) {
+      primary.reviewCoverage = undefined;
+      throw new Error("PR base moved during checkout. Retry checkout_pr.");
+    }
     const headShort = checkoutSha.slice(0, 7);
+    const previousReceipt = ctx.agentId === "codex" && primary.beforeSha
+      ? await fetchReviewReceipt(ctx, pull_number, primary.beforeSha) : undefined;
 
     // compute incremental diff if we have a beforeSha to compare against
     let incrementalDiffPath: string | undefined;
@@ -806,17 +815,16 @@ export function CheckoutPrTool(ctx: ToolContext) {
     let incrementalUnavailableReason: string | undefined;
     if (primary.beforeSha) {
       const beforeShort = primary.beforeSha.slice(0, 7);
-      const incremental = computeIncrementalDiff({
-        baseBranch: pr.baseRef,
-        beforeSha: primary.beforeSha,
-        headSha: checkoutSha,
+      const incremental = await incrementalDiff(ctx, {
+        pr, beforeSha: primary.beforeSha, base: checkoutResult.base, priorBase: previousReceipt?.baseSha,
+        newBase: checkoutResult.mergeBase, signal,
       });
       if (incremental.status === "ok") {
         incrementalDiffPath = join(
           tempDir,
           `pr-${pull_number}-${beforeShort}-${headShort}-incremental.diff`
         );
-        writeFileIfChanged(incrementalDiffPath, incremental.diff);
+        writeFileIfChanged(incrementalDiffPath, incremental.diff.endsWith("\n") ? incremental.diff : incremental.diff + "\n");
         log.info(
           `» incremental diff computed (${incremental.diff.length} bytes) → ${incrementalDiffPath}`
         );
@@ -863,7 +871,7 @@ export function CheckoutPrTool(ctx: ToolContext) {
       });
       if (primary.reviewCoverage?.scope.id !== coverage.scope.id) {
         coverage.readCoverage = [createReviewReadState(unifiedDiffPath), ...(incrementalDiffPath ? [createReviewReadState(incrementalDiffPath)] : [])];
-        coverage.previousReceipt = await fetchReviewReceipt(ctx, pull_number, primary.beforeSha);
+        coverage.previousReceipt = previousReceipt;
         primary.reviewCoverage = coverage;
       }
     }
@@ -1048,54 +1056,7 @@ export function CheckoutPrTool(ctx: ToolContext) {
         return inFlight;
       }
 
-      // unconditional refusal: any dirty working tree blocks checkout_pr, even
-      // when HEAD is already on pr-N. no stashing, no live-HEAD escape hatch.
-      // shared-cwd subagents made "carry edits along" semantics dangerous
-      // (zed-industries/cloud, 2026-05-18) — forcing commit/discard before
-      // any PR-context op eliminates the entire carry-forward failure class.
-      const dirty = $("git", ["status", "--porcelain"], { log: false }).trim();
-      if (dirty) {
-        throw new Error(
-          `cannot checkout PR #${pull_number} while the working tree has uncommitted changes. ` +
-            `commit (then push if needed), or discard with \`git restore --staged --worktree .\` / \`git clean -fd\` before retrying. ` +
-            `this refusal is unconditional — even re-checking-out the PR you're already on is refused, ` +
-            `because shared-working-tree subagents make carry-forward edits unsafe. dirty paths:\n${dirty}`
-        );
-      }
-
-      // initial-branch invariant: the only sanctioned HEAD positions for a
-      // checkout_pr call are (a) the run-entry HEAD captured by setupGit, or
-      // (b) `pr-${pull_number}` for idempotent same-PR re-checkout (e.g.
-      // re-fetch after the PR head moved). anything else means a subagent
-      // silently parked HEAD on another PR, which is the zed-industries/cloud
-      // (2026-05-18) cross-PR clobber shape. uses the same live probe (not
-      // the repo state's issueNumber, poisonable per the PR #796 review) and
-      // discriminates branch vs detached so detached-entry runs don't get a
-      // trivial "any future detached state matches" carve-out.
-      const initialHead = primaryRepoState(ctx.toolState).initialHead;
-      if (initialHead) {
-        const currentHead = captureInitialHead(process.cwd());
-        const targetBranch = `pr-${pull_number}`;
-        const onTarget = currentHead.kind === "branch" && currentHead.name === targetBranch;
-        const onInitial = headsEqual(currentHead, initialHead);
-        if (!onTarget && !onInitial) {
-          const recoverCmd =
-            initialHead.kind === "branch"
-              ? `git checkout ${initialHead.name}`
-              : `git checkout ${initialHead.sha}`;
-          throw new Error(
-            `cannot checkout PR #${pull_number} from ${describeHead(currentHead)}. ` +
-              `the only sanctioned HEAD positions for checkout_pr are the run-entry HEAD ` +
-              `(${describeHead(initialHead)}) or the target PR's branch (\`${targetBranch}\`, idempotent re-checkout). ` +
-              `recover with \`${recoverCmd}\` first — if that would carry uncommitted ` +
-              `work along, commit or discard it (\`git restore --staged --worktree .\` / \`git clean -fd\`) before switching. ` +
-              `routing around this via the \`git\` tool's \`checkout\`/\`switch\` subcommands is not sanctioned: ` +
-              `this guard exists to prevent the shared-working-tree cross-PR clobber pattern from the ` +
-              `zed-industries/cloud (2026-05-18) incident.`
-          );
-        }
-      }
-
+      if (inFlightCheckouts.size) throw new Error("Another PR checkout is in progress. Wait for it before switching PRs.");
       const promise = withCheckoutDeadline(
         (signal) => runCheckout(pull_number, signal),
         pull_number

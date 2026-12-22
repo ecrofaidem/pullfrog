@@ -234,3 +234,11 @@ describe("postProcessRangeDiff", () => {
 		`);
   });
 });
+
+it("retains the outer file header when it is the only file label", () => {
+  const raw = ["1:  abc ! 1: def x", "    @@ src/review.ts: submit", "     @@ body", "    -+old", "    ++new"].join("\n");
+  const delta = postProcessRangeDiff(raw, 1);
+  expect(delta).toContain("src/review.ts");
+  expect(delta).toContain("-old");
+  expect(delta).toContain("+new");
+});
