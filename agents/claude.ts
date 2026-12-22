@@ -28,6 +28,7 @@ import {
   BEDROCK_MODEL_ID_ENV,
   isVertexAnthropicId,
   modelAliases,
+  providers,
   stripProviderPrefix,
   VERTEX_MODEL_ID_ENV,
 } from "../models.ts";
@@ -220,7 +221,7 @@ function buildAgentsJson(): string {
         "Read-only review subagent for lens-based code review (correctness, security, billing-subsystem, etc.). " +
         "Reads only — no writes, no state-changing shell or MCP calls, no nested subagent dispatch.",
       prompt: REVIEWER_SYSTEM_PROMPT,
-      model: "claude-sonnet-5-5",
+      model: stripProviderPrefix(providers.anthropic.models["claude-sonnet"].resolve),
     },
   };
   return JSON.stringify(agents);

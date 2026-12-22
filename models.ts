@@ -141,7 +141,7 @@ export const providers = {
       // API is the source of truth (#959).
       "claude-fable": {
         displayName: "Claude Fable",
-        resolve: "anthropic/claude-fable-5-1",
+        resolve: "anthropic/claude-fable-5-2",
         effort: ["low", "medium", "high", "xhigh", "max"],
         // rolling alias: models.dev's OpenRouter mirror lags brand-new pinned
         // versions (claude-fable-5 was missing there when this was added), so track ~…-latest to
@@ -151,17 +151,17 @@ export const providers = {
       },
       "claude-opus": {
         displayName: "Claude Opus",
-        resolve: "anthropic/claude-opus-5-5",
+        resolve: "anthropic/claude-opus-5-6",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/anthropic/claude-opus-5.5",
+        openRouterResolve: "openrouter/anthropic/claude-opus-5.6",
         preferred: true,
         subagentModel: "claude-sonnet",
       },
       "claude-sonnet": {
         displayName: "Claude Sonnet",
-        resolve: "anthropic/claude-sonnet-5-5",
+        resolve: "anthropic/claude-sonnet-5-6",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/anthropic/claude-sonnet-5.5",
+        openRouterResolve: "openrouter/anthropic/claude-sonnet-5.6",
       },
       "claude-haiku": {
         displayName: "Claude Haiku",
@@ -591,16 +591,16 @@ export const providers = {
       // the Anthropic access grant `anthropic/claude-fable` still needs.
       "claude-fable": {
         displayName: "Claude Fable",
-        resolve: "opencode/claude-fable-5-1",
+        resolve: "opencode/claude-fable-5-2",
         effort: ["low", "medium", "high", "xhigh", "max"],
         openRouterResolve: "openrouter/~anthropic/claude-fable-latest",
         subagentModel: "claude-sonnet",
       },
       "claude-opus": {
         displayName: "Claude Opus",
-        resolve: "opencode/claude-opus-5-5",
+        resolve: "opencode/claude-opus-5-6",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/anthropic/claude-opus-5.5",
+        openRouterResolve: "openrouter/anthropic/claude-opus-5.6",
         subagentModel: "claude-sonnet",
         // fell back to Sonnet from 2026-08-25 to 2026-09-25: Zen listed
         // claude-opus-5 while `opencode run` on it emitted nothing for 240s. A
@@ -610,9 +610,9 @@ export const providers = {
       },
       "claude-sonnet": {
         displayName: "Claude Sonnet",
-        resolve: "opencode/claude-sonnet-5-5",
+        resolve: "opencode/claude-sonnet-5-6",
         effort: ["low", "medium", "high", "xhigh", "max"],
-        openRouterResolve: "openrouter/anthropic/claude-sonnet-5.5",
+        openRouterResolve: "openrouter/anthropic/claude-sonnet-5.6",
       },
       "claude-haiku": {
         displayName: "Claude Haiku",
@@ -1379,14 +1379,14 @@ export const providers = {
     models: {
       "claude-opus": {
         displayName: "Claude Opus",
-        resolve: "vercel/anthropic/claude-opus-5.5",
+        resolve: "vercel/anthropic/claude-opus-5.6",
         effort: ["low", "medium", "high", "xhigh", "max"],
         preferred: true,
         subagentModel: "claude-sonnet",
       },
       "claude-sonnet": {
         displayName: "Claude Sonnet",
-        resolve: "vercel/anthropic/claude-sonnet-5.5",
+        resolve: "vercel/anthropic/claude-sonnet-5.6",
         effort: ["low", "medium", "high", "xhigh", "max"],
       },
       "claude-haiku": {

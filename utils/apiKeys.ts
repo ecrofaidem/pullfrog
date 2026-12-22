@@ -730,11 +730,19 @@ export function isKimiPlanTierError(text: string): boolean {
  * because the message often arrives inside a JSON dump — a greedy `.+` there
  * renders `9:20pm (UTC)","type":...` into the user-facing copy.
  */
-const CLAUDE_SESSION_LIMIT_PATTERN =
-  /hit your (?:session|weekly|five-hour|Opus|Sonnet|Haiku)\s+limit(?:\s*·\s*resets\s+([^"\n]+))?/i;
+function claudeSessionLimitPattern(): RegExp {
+  const families = Object.keys(providers.anthropic?.models ?? {}).flatMap(
+    (alias) => /^claude-(\w+)$/.exec(alias)?.[1] ?? []
+  );
+  const rungs = ["session", "weekly", "(?:five|5)-hour", ...families].join("|");
+  return new RegExp(
+    `(?:hit|reached) your (?:${rungs})\\s+limit(?:\\s*·\\s*resets\\s+([^"\\n]+))?`,
+    "i"
+  );
+}
 
 export function isClaudeSessionLimitError(text: string): boolean {
-  return CLAUDE_SESSION_LIMIT_PATTERN.test(text);
+  return claudeSessionLimitPattern().test(text);
 }
 
 /**
@@ -905,7 +913,7 @@ export function formatApiKeyErrorSummary(params: {
   // send the user to fix something that isn't broken. lead with the reset time
   // — it's the only thing that stops them re-triggering into the same wall.
   if (isClaudeSessionLimitError(params.raw)) {
-    const reset = CLAUDE_SESSION_LIMIT_PATTERN.exec(params.raw)?.[1]?.trim();
+    const reset = claudeSessionLimitPattern().exec(params.raw)?.[1]?.trim();
     const resets = reset ? ` It resets at **${reset}**.` : "";
     return [
       `**Your Claude subscription has hit its usage limit.**${resets} Re-trigger Pullfrog after the reset, or add an \`ANTHROPIC_API_KEY\` repo secret — Pullfrog routes around an exhausted subscription automatically when one is present.`,
