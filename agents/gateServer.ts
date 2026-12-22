@@ -24,7 +24,7 @@
 import { createServer } from "node:http";
 import { isAuthorized } from "../utils/localAuth.ts";
 import { log } from "../utils/cli.ts";
-import { buildPostRunPrompt, buildReflectionPrompt, collectPostRunIssues } from "./postRun.ts";
+import { buildPostRunPrompt, buildReflectionPrompt, collectPostRunIssues, repeatedReviewRefusal } from "./postRun.ts";
 import { type AgentRunContext, hasPostRunIssues, MAX_POST_RUN_RETRIES } from "./shared.ts";
 
 export interface GateServerHandle {
@@ -33,6 +33,7 @@ export interface GateServerHandle {
 }
 
 export async function startGateServer(ctx: AgentRunContext): Promise<GateServerHandle> {
+  let lastRefusal: AgentRunContext["toolState"]["reviewRefusal"];
   let blockCount = 0;
   let reflectionDelivered = false;
   let summaryStaleNudged = false;
@@ -50,12 +51,13 @@ export async function startGateServer(ctx: AgentRunContext): Promise<GateServerH
       try {
         const issues = await collectPostRunIssues(ctx, { skipSummaryStale: summaryStaleNudged });
         if (hasPostRunIssues(issues)) {
-          if (blockCount >= MAX_POST_RUN_RETRIES) {
+          if (blockCount >= MAX_POST_RUN_RETRIES || repeatedReviewRefusal(ctx, issues, lastRefusal)) {
             log.info("» gate-server: retry budget exhausted, allowing stop for terminal hard-fail");
             res.writeHead(200, { "content-type": "application/json" }).end('{"block":false}');
             return;
           }
           if (issues.summaryStale) summaryStaleNudged = true;
+          lastRefusal = ctx.toolState.reviewRefusal;
           blockCount++;
           const reason = buildPostRunPrompt(issues);
           log.info(`» gate-server: blocking (attempt ${blockCount}/${MAX_POST_RUN_RETRIES})`);

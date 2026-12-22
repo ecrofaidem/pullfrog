@@ -80,10 +80,37 @@ export const execute = <T, R extends Record<string, any> | string>(
   return _fn;
 };
 
-export const addTools = (ctx: ToolContext, server: FastMCP<any>, tools: Tool<any, any>[]) => {
+export const addTools = (ctx: ToolContext, server: FastMCP<any>, tools: PullfrogTool[]) => {
   const shouldSanitize = isGeminiRouted(ctx);
   for (const tool of tools) {
-    server.addTool(shouldSanitize ? sanitizeToolForGemini(tool) : tool);
+    const tracked = tool.mutates ? trackWrites(ctx, tool) : tool;
+    server.addTool(shouldSanitize ? sanitizeToolForGemini(tracked) : tracked);
   }
   return server;
 };
+
+function trackWrites(ctx: ToolContext, tool: PullfrogTool): PullfrogTool {
+  const review = tool.name === "create_pull_request_review";
+  let submitting = false;
+  const execute: typeof tool.execute = async (args, context) => {
+    if (review && submitting) return handleToolError("A review is already being submitted.");
+    const pending = ctx.toolState.writesInFlight ??= new Set();
+    const call = tool.execute(args, context);
+    if (review) submitting = true;
+    pending.add(call);
+    try {
+      const result = await call;
+      if (review && result && typeof result === "object" && "isError" in result && result.isError) {
+        const first = result.content[0];
+        if (first?.type === "text") ctx.toolState.reviewRefusal = { error: first.text.slice(0, 2048) };
+      } else if (review) {
+        delete ctx.toolState.reviewRefusal;
+      }
+      return result;
+    } finally {
+      submitting = false;
+      pending.delete(call);
+    }
+  };
+  return { ...tool, execute };
+}

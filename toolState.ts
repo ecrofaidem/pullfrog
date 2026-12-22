@@ -146,6 +146,9 @@ export interface ToolState {
   // model that cannot serialize `body` fails loudly instead of looping until it
   // probes the tool with placeholder text. reset by any successful submission.
   noopReviewSubmissions: number;
+  writesInFlight?: Set<Promise<unknown>>;
+  reviewRefusal?: { error: string };
+  reviewDraft?: import("./mcp/review.ts").ReviewDraft;
   backgroundProcesses: Map<string, BackgroundProcess>;
   browserDaemon?: BrowserDaemon | undefined;
   review?: {

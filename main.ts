@@ -9,6 +9,7 @@ import { subagentDeniedToolNames } from "./agents/subagentToolGates.ts";
 import { findDanglingPromptToolRefs } from "./external.ts";
 import { reportProgress } from "./mcp/comment.ts";
 import { startInstallation } from "./mcp/dependencies.ts";
+import { recoverReview } from "./mcp/review.ts";
 import { startMcpHttpServer, type ToolContext } from "./mcp/server.ts";
 import { getSandboxMethod, narrowProcessPath, recordGitDir } from "./utils/sandbox.ts";
 import { computeModes } from "./modes.ts";
@@ -997,6 +998,8 @@ export async function main(): Promise<MainResult> {
     snapshotGitHooks(process.cwd());
     const agentPromise = agent.run({
       checkDocsBudget: docsUpdate?.checkBudget,
+      outputRequired: !!outputSchema,
+      recoverReview: () => recoverReview(toolContext!),
       payload,
       resolvedModel,
       codexSpeed: runContext.repoSettings.codexSpeed, // FORK: codex speed tier
@@ -1079,7 +1082,7 @@ export async function main(): Promise<MainResult> {
     }
 
     // validate this before writing job summary to avoid masking the error
-    if (outputSchema && !toolState.output) {
+    if (result.success && outputSchema && !toolState.output) {
       throw new Error(
         "output_schema was provided but agent did not call set_output — structured output is required"
       );
