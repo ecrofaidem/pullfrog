@@ -187,7 +187,7 @@ it.each([
   const v2 = config.match(/^multi_agent_v2 = (.*)$/m)?.[1];
   const agents = ['default_subagent_model = "gpt-6.1-sol"', 'default_subagent_reasoning_effort = "medium"', "max_concurrent_threads_per_session = 16"];
   if (enabled) {
-    expect(v2).toMatch(/^\{ enabled = true, max_wait_timeout_ms = 600000, default_wait_timeout_ms = 120000, expose_spawn_agent_model_overrides = false, subagent_developer_instructions = "You are a subagent.*Never spawn agents\..*" \}$/);
+    expect(v2).toMatch(/^\{ enabled = true, max_wait_timeout_ms = 600000, default_wait_timeout_ms = 120000, expose_spawn_agent_model_overrides = false, disable_direct_message = true, subagent_developer_instructions = "You are a subagent.*Never spawn agents\..*" \}$/);
     expect(config).toContain(["[agents]", ...agents].join("\n"));
   } else {
     expect(v2).toBe("false");
@@ -202,7 +202,7 @@ it.each([
   }
 });
 
-// Subagents never appear in the exec stream; their rollouts are the record.
+// The exec stream does not include subagent usage.
 it("adds subagent tokens from rollouts to each exec's usage, warns once about lost work, and feeds the footer", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codex-subagent-usage-")); dirs.push(dir);
   const day = join(dir, ".codex", "sessions", "2026", "11", "11");
@@ -334,4 +334,33 @@ it("never reads the weekly limit on an API-key run", async () => {
   } as unknown as AgentRunContext);
   expect(mocks.usage).not.toHaveBeenCalled();
   for (const [{ args }] of mocks.spawn.mock.calls) expect(args).toContain('service_tier="ultrafast"');
+});
+
+it.each([
+  ["recovered", true, null],
+  ["stalled", false, "429"],
+  ["no progress", false, "429"],
+  ["failed later", false, "unknown error"],
+  ["turn failed", false, "rejected"],
+] as const)("distinguishes a retry from a terminal error: %s", async (scenario, success, error) => {
+  const dir = mkdtempSync(join(tmpdir(), "codex-retry-")); dirs.push(dir);
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  mocks.spawn.mockImplementation(async ({ onStdout, signal }) => {
+    const event = (value: object) => onStdout(JSON.stringify(value) + "\n");
+    event({ type: "turn.started" });
+    if (scenario === "no progress") clock.mockReturnValue(901_000);
+    event({ type: "error", message: "429 Reconnecting" });
+    if (scenario === "stalled") throw new Error("idle timeout");
+    signal.throwIfAborted();
+    if (scenario === "turn failed") event({ type: "turn.failed", error: { message: "rejected" } });
+    else event({ type: "turn.completed", usage: {} });
+    return { exitCode: scenario === "failed later" ? 1 : 0 };
+  });
+  const result = await codex.run({
+    payload: { type: "review", event: { trigger: "pull_request_opened" }, push: "disabled", shell: "restricted" },
+    tmpdir: dir, mcpServerUrl: "http://localhost:9999/mcp", instructions: { full: "Review" },
+    toolState: initToolState({ owner: "o", name: "r", dir, progressComment: undefined }), apiToken: "", subagentDeniedTools: [],
+  } as unknown as AgentRunContext);
+  expect(result.success).toBe(success);
+  if (error) expect(result.error).toContain(error);
 });

@@ -193,6 +193,7 @@ function subagentSettings(ctx: AgentRunContext, model: string | undefined): Suba
     "max_wait_timeout_ms = 600000",
     "default_wait_timeout_ms = 120000",
     "expose_spawn_agent_model_overrides = false",
+    "disable_direct_message = true",
     `subagent_developer_instructions = ${JSON.stringify(CODEX_SUBAGENT_RULES)}`,
   ].join(", ");
   return {
@@ -314,7 +315,7 @@ function securityOverrideFlags(params: {
 
 /**
  * levels `model_reasoning_effort` accepts, verbatim from the pinned CLI's
- * `ModelReasoningEffort` (codex-sdk 0.170.0). rungs come from models.dev, a
+ * `ModelReasoningEffort` (codex-sdk 0.179.0). rungs come from models.dev, a
  * different source, so the two are free to drift — anything outside this set is
  * dropped rather than sent. REVALIDATE ON EVERY codex BUMP. `ultra` and
  * `persistent` are left out: neither is verified against this harness's gates.
@@ -700,6 +701,10 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   let streamError: string | null = null;
   let lastProviderError: string | null = null;
   let stdoutBuffer = "";
+  // a reconnect announces itself on stdout, so a model at capacity keeps both idle clocks alive
+  // for the whole job (#1903). only a non-`error` event counts as progress here.
+  const reconnects = new AbortController();
+  let lastProgressAt = performance.now();
 
   // codex fires `turn.completed` once PER TURN, not once at the end, so usage
   // accumulates.
@@ -760,7 +765,19 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
           return;
         }
         thinkingTimer.markToolResult();
-        if (item.error) log.info(`» tool error: ${item.error.message}`);
+        if (item.status === "failed") {
+          const message = item.error?.message ?? item.result?.content
+            .map((block) => block.type === "text" ? block.text : "").join("");
+          log.info(`» tool error: ${message || item.tool}`);
+        }
+        return;
+      case "collab_tool_call":
+        if (phase === "completed") log.info(`» subagent ${item.tool}: ${item.status}`);
+        return;
+      case "sub_agent_activity":
+      case "tool_call":
+      case "function_call_output":
+      case "hook_prompt":
         return;
       case "file_change":
         if (phase === "completed") {
@@ -785,6 +802,10 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   }
 
   function onEvent(event: ThreadEvent): void {
+    if (event.type !== "error") {
+      lastProgressAt = performance.now();
+      streamError = null;
+    }
     switch (event.type) {
       case "thread.started":
         threadId = event.thread_id;
@@ -812,6 +833,10 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
         // codex reports its retries here too ("Reconnecting... 2/5"); a fatal one also exits 1
         streamError = event.message;
         log.info(`» codex error: ${event.message}`);
+        const elapsed = performance.now() - lastProgressAt;
+        if (elapsed > AGENT_ACTIVITY_TIMEOUT_MS) {
+          reconnects.abort(new Error(`codex made no progress for ${Math.round(elapsed / 60_000)}m`));
+        }
         return;
       case "item.started":
         onItem(event.item, "started");
@@ -839,6 +864,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
       env: params.env,
       activityTimeout: AGENT_ACTIVITY_TIMEOUT_MS,
       onActivityTimeout: params.onActivityTimeout,
+      signal: reconnects.signal,
       onClose: () => markCodexPoolChild("stopped"),
       // stdin MUST be `ignore`: codex reads a piped stdin as an extra `<stdin>`
       // prompt block and blocks on EOF, so an inherited pipe hangs the run
@@ -925,7 +951,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
     const message = error instanceof Error ? error.message : String(error);
     const isActivityTimeout =
       error instanceof SpawnTimeoutError && error.code === SPAWN_ACTIVITY_TIMEOUT_CODE;
-    const diagnosis = lastProviderError
+    const diagnosis = streamError ? `codex last error: ${streamError}` : lastProviderError
       ? `likely cause: ${lastProviderError}`
       : eventCount === 0
         ? "codex produced 0 stdout events - check if the API is reachable"
