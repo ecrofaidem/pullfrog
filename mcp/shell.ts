@@ -2,7 +2,7 @@
 import { type ChildProcess, type StdioOptions, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type } from "arktype";
@@ -76,18 +76,31 @@ function spawnShell(params: SpawnParams): ChildProcess {
 }
 
 /** kill process and its entire process group */
-async function killProcessGroup(proc: ChildProcess): Promise<void> {
-  if (!proc.pid) return;
-  try {
-    process.kill(-proc.pid, "SIGTERM");
-    await new Promise((r) => setTimeout(r, 200));
-    process.kill(-proc.pid, "SIGKILL");
-  } catch {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      /* already dead */
+export async function killBackgroundProcesses(pids: number[]): Promise<void> {
+  if (!pids.length) return;
+  const targets = new Set(pids);
+  if (process.platform === "linux") {
+    const children = new Map<number, number[]>();
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+        const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+        const list = children.get(parent) ?? [];
+        list.push(Number(entry));
+        children.set(parent, list);
+      } catch {}
     }
+    for (const pid of targets) {
+      for (const child of children.get(pid) ?? []) targets.add(child);
+    }
+  }
+  for (const pid of pids) targets.add(-pid);
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    for (const pid of targets) {
+      try { process.kill(pid, signal); } catch {}
+    }
+    if (signal === "SIGTERM") await sleep(200);
   }
 }
 
@@ -161,7 +174,7 @@ export async function runSandboxed(params: {
   const timeoutId = setTimeout(async () => {
     if (!exited) {
       timedOut = true;
-      await killProcessGroup(proc);
+      if (proc.pid) await killBackgroundProcesses([proc.pid]);
     }
   }, params.timeout);
 
@@ -319,6 +332,7 @@ Do NOT use this tool for git commands — use the dedicated git tools instead.`,
           const [error] = await once(proc, "error");
           throw new Error(`failed to start background process: ${error.message}`);
         }
+        proc.once("exit", () => ctx.toolState.backgroundProcesses.delete(handle));
         proc.unref();
         writeFileSync(pidPath, `${proc.pid}\n`);
         ctx.toolState.backgroundProcesses.set(handle, { pid: proc.pid, outputPath, pidPath });
@@ -361,18 +375,7 @@ export function KillBackgroundTool(ctx: ToolContext) {
         };
       }
 
-      try {
-        process.kill(-proc.pid, "SIGTERM");
-      } catch {
-        // already dead
-      }
-      await sleep(200);
-      try {
-        process.kill(-proc.pid, "SIGKILL");
-      } catch {
-        // already dead
-      }
-
+      await killBackgroundProcesses([proc.pid]);
       ctx.toolState.backgroundProcesses.delete(params.handle);
       return {
         success: true,
