@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { LIFECYCLE_HOOK_TIMEOUT_MS } from "../lifecycle.ts";
 import { NON_COMMITTING_MODES } from "../modes.ts";
@@ -177,6 +178,49 @@ export function buildSummaryStalePrompt(filePath: string): string {
   ].join("\n");
 }
 
+async function settleReview(ctx: AgentRunContext) {
+  const state = ctx.toolState;
+  if (state.selectedMode !== "Review" && state.selectedMode !== "IncrementalReview") return;
+  if (state.writesInFlight?.size) {
+    const deadline = new AbortController();
+    try {
+      await Promise.race([
+        Promise.allSettled([...state.writesInFlight]),
+        sleep(15_000, undefined, { signal: deadline.signal }),
+      ]);
+    } finally {
+      deadline.abort();
+    }
+  }
+  if (state.reviewDraft && !state.writesInFlight?.size) {
+    await ctx.recoverReview?.().catch(error => log.warning(`Review confirmation failed: ${error}`));
+  }
+}
+
+async function recoverDeliveredReview<R extends AgentResult>(ctx: AgentRunContext, result: R): Promise<R> {
+  if (result.success || ctx.checkDocsBudget || (ctx.outputRequired && !ctx.toolState.output)) return result;
+  await settleReview(ctx);
+  const state = ctx.toolState;
+  if (state.selectedMode !== "Review" && state.selectedMode !== "IncrementalReview") return result;
+  if (!state.review && !(state.selectedMode === "IncrementalReview" && state.noReviewNeededSha && state.finalSummaryWritten)) return result;
+  if (state.writesInFlight?.size || await incompleteReviewIssue(state)) return result;
+  log.warning(`» review already delivered before agent failure: ${result.error ?? "unknown error"}`);
+  return { ...result, success: true, error: undefined };
+}
+
+export function repeatedReviewRefusal(ctx: AgentRunContext, issues: PostRunIssues, previous: ToolState["reviewRefusal"]) {
+  const current = ctx.toolState.reviewRefusal;
+  return !!issues.unsubmittedReview && !!current && current !== previous && current.error === previous?.error;
+}
+
+function unsubmittedReviewError(ctx: AgentRunContext, mode: "Review" | "IncrementalReview", retries = 0) {
+  const retryNote = retries ? ` after ${retries} retry ${retries === 1 ? "attempt" : "attempts"}` : "";
+  const refusal = ctx.toolState.reviewRefusal;
+  if (refusal) return `No review was posted. create_pull_request_review failed${retryNote} with ${refusal.error}`;
+  const expected = mode === "Review" ? "create_pull_request_review" : "create_pull_request_review or report_progress";
+  return `${mode} mode finished without calling ${expected}${retryNote}`;
+}
+
 export function buildUnsubmittedReviewPrompt(mode: "Review" | "IncrementalReview"): string {
   // mode-aware: Review mode's contract is "always submit one review" — its
   // mode prompt forbids `report_progress`, so the nudge here must not offer
@@ -185,15 +229,15 @@ export function buildUnsubmittedReviewPrompt(mode: "Review" | "IncrementalReview
   // step 8), so the nudge mirrors that contract.
   if (mode === "Review") {
     return [
-      `MISSING REVIEW OUTPUT — you selected Review mode but stopped without calling \`create_pull_request_review\`. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
+      `MISSING REVIEW OUTPUT — you selected Review mode but stopped without successfully submitting a review. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
       "",
-      "call `create_pull_request_review` now with your aggregated review (body + inline comments). pick the tier per the mode prompt — Review mode has no no-submit exit, so even informational `> ✅ No new issues found.` reviews must be submitted (with `approved: true`). the first call may error once with a diff-coverage nudge — retry the same call to proceed.",
+      "call `create_pull_request_review` now with your aggregated review (body + inline comments). pick the tier per the mode prompt — Review mode has no no-submit exit, so submit the review with the supported verdict. Approve only when mergeable with no unresolved findings. the first call may error once with a diff-coverage nudge — retry the same call to proceed.",
       "",
       "do NOT stop again until `create_pull_request_review` has been called successfully.",
     ].join("\n");
   }
   return [
-    `MISSING REVIEW OUTPUT — you selected IncrementalReview mode but stopped without calling \`create_pull_request_review\` or \`report_progress\`. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
+    `MISSING REVIEW OUTPUT — you selected IncrementalReview mode but stopped without successfully submitting a review or \`report_progress\`. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
     "",
     "do exactly one of:",
     "- if you have findings: call `create_pull_request_review` now with your aggregated review (body + inline comments). the first call may error once with a diff-coverage nudge — retry the same call to proceed.",
@@ -225,7 +269,9 @@ export async function collectPostRunIssues(
     const feedback = await ctx.checkDocsBudget(ctx.toolState.output);
     return feedback ? { docsBudget: feedback } : {};
   }
+  await settleReview(ctx);
   const issues: PostRunIssues = {};
+  if (ctx.outputRequired && !ctx.toolState.output) issues.missingOutput = true;
   const coverageIssue = await incompleteReviewIssue(ctx.toolState);
   if (coverageIssue) issues.reviewCoverage = coverageIssue;
   // stop hook is disabled — production audit (May 2026) showed 8/9 configured
@@ -277,6 +323,7 @@ export function buildPostRunPrompt(issues: PostRunIssues): string {
   if (issues.unsubmittedReview) {
     parts.push(buildUnsubmittedReviewPrompt(issues.unsubmittedReview));
   }
+  if (issues.missingOutput) parts.push("Call `set_output` with the required structured result before finishing. Preserve the completed work.");
   if (issues.dirtyTree) parts.push(buildCommitPrompt(issues.dirtyTree));
   if (issues.summaryStale) parts.push(buildSummaryStalePrompt(issues.summaryStale.filePath));
   return parts.join("\n\n---\n\n");
@@ -295,28 +342,22 @@ export async function finalizeAgentResult<R extends AgentResult>(params: {
   ctx: AgentRunContext;
   result: R;
 }): Promise<R> {
-  if (!params.result.success) return params.result;
+  const result = await recoverDeliveredReview(params.ctx, params.result);
+  if (!result.success) return result;
   const issues = await collectPostRunIssues(params.ctx, { skipSummaryStale: true });
-  if (issues.reviewCoverage) return { ...params.result, success: false, error: issues.reviewCoverage };
+  if (issues.reviewCoverage) return { ...result, success: false, error: issues.reviewCoverage };
   if (issues.stopHook) {
     return {
-      ...params.result,
+      ...result,
       success: false,
       error: `stop hook failed (exit code ${issues.stopHook.exitCode}): ${issues.stopHook.output || "(no output)"}`,
     };
   }
   if (issues.unsubmittedReview) {
-    const expected =
-      issues.unsubmittedReview === "Review"
-        ? "create_pull_request_review"
-        : "create_pull_request_review or report_progress";
-    return {
-      ...params.result,
-      success: false,
-      error: `${issues.unsubmittedReview} mode finished without calling ${expected}`,
-    };
+    return { ...result, success: false, error: unsubmittedReviewError(params.ctx, issues.unsubmittedReview) };
   }
-  return params.result;
+  if (issues.missingOutput) return { ...result, success: false, error: "Required set_output call missing" };
+  return result;
 }
 
 /**
@@ -482,6 +523,7 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
   // agent may have legitimately decided no edit is warranted, and
   // re-prompting would burn the retry budget without adding signal.
   let summaryStaleNudged = false;
+  let lastRefusal: ToolState["reviewRefusal"];
 
   while (gateResumeCount < MAX_POST_RUN_RETRIES) {
     if (!result.success) break;
@@ -548,6 +590,8 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
       break;
     }
 
+    if (repeatedReviewRefusal(params.ctx, issues, lastRefusal)) break;
+    lastRefusal = params.ctx.toolState.reviewRefusal;
     log.info(`» post-run retry (attempt ${gateResumeCount + 1}/${MAX_POST_RUN_RETRIES})`);
     const prompt = buildPostRunPrompt(issues);
     if (issues.docsBudget) params.ctx.toolState.output = undefined;
@@ -558,6 +602,7 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
     // write on its own, so no further coordination is needed here.
     const onlySummaryStale =
       issues.summaryStale !== undefined &&
+      issues.missingOutput === undefined &&
       issues.docsBudget === undefined &&
       issues.reviewCoverage === undefined &&
       issues.unsubmittedReview === undefined &&
@@ -586,6 +631,7 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
   // actionable than a stale "stop hook still failing" message. when the loop
   // already observed a clean state we skip: re-running the hook risks flaky
   // false-positive failures right after it just passed.
+  result = await recoverDeliveredReview(params.ctx, result);
   if (gateResumeCount > 0 && result.success && hasPostRunIssues(finalIssues)) {
     // re-check the gates that can actually fail the run (stop hook /
     // dirty tree / unsubmitted review). summary-stale is intentionally
@@ -617,24 +663,10 @@ export async function runPostRunRetryLoop<R extends AgentResult>(params: {
   }
 
   if (result.success && finalIssues.unsubmittedReview) {
-    const retryNote =
-      gateResumeCount > 0
-        ? ` after ${gateResumeCount} retry ${gateResumeCount === 1 ? "attempt" : "attempts"}`
-        : "";
-    // mode-aware: Review's contract requires a review submission; only
-    // IncrementalReview accepts `report_progress` as an exit. mirroring
-    // the nudge prompt avoids contradicting the agent-facing copy.
-    const expected =
-      finalIssues.unsubmittedReview === "Review"
-        ? "create_pull_request_review"
-        : "create_pull_request_review or report_progress";
-    return {
-      ...result,
-      success: false,
-      error: `${finalIssues.unsubmittedReview} mode finished without calling ${expected}${retryNote}`,
-      usage: aggregatedUsage,
-    };
+    return { ...result, success: false, error: unsubmittedReviewError(params.ctx, finalIssues.unsubmittedReview, gateResumeCount), usage: aggregatedUsage };
   }
-
+  if (result.success && finalIssues.missingOutput) {
+    return { ...result, success: false, error: "Required set_output call missing", usage: aggregatedUsage };
+  }
   return { ...result, usage: aggregatedUsage };
 }

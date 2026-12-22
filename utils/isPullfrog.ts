@@ -1,7 +1,5 @@
-/**
- * true when a GitHub login belongs to Pullfrog's production or development app.
- */
+export const REVIEW_APPS = ["prfrog", "pullfrog", "pullfrogdev"];
+
 export function isPullfrog(actor: string | null | undefined): boolean {
-  actor = actor?.toLowerCase().replace("[bot]", "");
-  return !!actor && (actor === "pullfrog" || actor === "pullfrogdev");
+  return !!actor && REVIEW_APPS.includes(actor.toLowerCase().replace(/\[bot\]$/, ""));
 }

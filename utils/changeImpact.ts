@@ -1,3 +1,4 @@
+import { parsePatch } from "./patch.ts";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -134,28 +135,22 @@ function locationKey(location: ChangeLocation | Reference): string {
 
 function collectFileChanges(collection: ChangeCollection, file: PullFile): void {
   if (!file.patch) return;
-  let oldLine = 0;
-  let newLine = 0;
-
-  for (const patchLine of file.patch.split("\n")) {
-    const hunk = patchLine.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) {
-      oldLine = Number.parseInt(hunk[1], 10);
-      newLine = Number.parseInt(hunk[2], 10);
-    } else if (patchLine.startsWith("+")) {
-      const location: ChangeLocation = { path: file.filename, line: newLine++, kind: "added" };
+  for (const patchLine of parsePatch(file.patch)) {
+    if (patchLine.kind === "added") {
+      const location: ChangeLocation = {
+        path: file.filename,
+        line: patchLine.newLine,
+        kind: "added",
+      };
       collection.addedLines.add(locationKey(location));
-      recordChange({ changes: collection.changes, location, text: patchLine.slice(1) });
-    } else if (patchLine.startsWith("-")) {
+      recordChange({ changes: collection.changes, location, text: patchLine.text.slice(1) });
+    } else if (patchLine.kind === "removed") {
       const oldPath = file.previous_filename ?? file.filename;
       recordChange({
         changes: collection.changes,
-        location: { path: oldPath, line: oldLine++, kind: "removed" },
-        text: patchLine.slice(1),
+        location: { path: oldPath, line: patchLine.oldLine, kind: "removed" },
+        text: patchLine.text.slice(1),
       });
-    } else if (!patchLine.startsWith("\\")) {
-      oldLine++;
-      newLine++;
     }
   }
 }

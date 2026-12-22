@@ -112,6 +112,14 @@ it("authenticates MCP sessions and reserves registered writes for the Codex lead
     const result = await client.callTool({ ...write, _meta: { "x-codex-turn-metadata": { thread_id: "root" } } });
     expect(result.isError).toBeFalsy();
     expect(state.output).toBe("published");
+    const refused = await client.callTool({
+      name: "create_pull_request_review",
+      arguments: { pull_number: 1, body: "test" },
+      _meta: { "x-codex-turn-metadata": { thread_id: "root" } },
+    });
+    expect(refused.isError).toBe(true);
+    expect(state.reviewRefusal?.error).toContain("placeholder text");
+    expect(state.writesInFlight?.size).toBe(0);
   } finally {
     await client.close();
   }

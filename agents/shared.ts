@@ -51,6 +51,7 @@ export interface SummaryStale {
 }
 
 export interface PostRunIssues {
+  missingOutput?: boolean;
   docsBudget?: string;
   reviewCoverage?: string;
   stopHook?: StopHookFailure;
@@ -74,6 +75,7 @@ export interface PostRunIssues {
 
 export function hasPostRunIssues(issues: PostRunIssues): boolean {
   return (
+    issues.missingOutput !== undefined ||
     issues.docsBudget !== undefined ||
     issues.reviewCoverage !== undefined ||
     issues.stopHook !== undefined ||
@@ -150,6 +152,8 @@ export interface AgentResult {
  * destructure a narrow subset.
  */
 export interface AgentRunContext {
+  recoverReview?: () => Promise<void>;
+  outputRequired?: boolean;
   checkDocsBudget?: DocsBudgetCheck | undefined;
   payload: ResolvedPayload;
   resolvedModel?: string | undefined;

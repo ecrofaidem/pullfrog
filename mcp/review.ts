@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
 import { type } from "arktype";
 import * as yes from "yes";
@@ -8,8 +9,10 @@ import { buildPullfrogFooter } from "../utils/buildPullfrogFooter.ts";
 import { log } from "../utils/cli.ts";
 import { countLinesInRanges, getDiffCoverageBreakdown } from "../utils/diffCoverage.ts";
 import { fixDoubleEscapedString } from "../utils/fixDoubleEscapedString.ts";
+import { isTransientOctokitError } from "../utils/isTransientNetworkError.ts";
 import { isPullfrog } from "../utils/isPullfrog.ts";
 import { countOutstandingPullfrogThreads } from "../utils/outstandingThreads.ts";
+import { parsePatch } from "../utils/patch.ts";
 import { patchWorkflowRunFields } from "../utils/patchWorkflowRunFields.ts";
 import { isCodexReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
 import { appendReviewReceipt, attestReviewReceipt, createReviewReceipt } from "../utils/reviewResume.ts";
@@ -53,31 +56,9 @@ type PullFile = RestEndpointMethodTypes["pulls"]["listFiles"]["response"]["data"
 export function commentableLinesForFile(patch: string | undefined): CommentableLines {
   const right = new Set<number>();
   const left = new Set<number>();
-  if (!patch) return { RIGHT: right, LEFT: left };
-
-  let oldLine = 0;
-  let newLine = 0;
-  for (const line of patch.split("\n")) {
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) {
-      oldLine = parseInt(hunk[1], 10);
-      newLine = parseInt(hunk[2], 10);
-      continue;
-    }
-    const changeType = line[0];
-    if (changeType === "+") {
-      right.add(newLine);
-      newLine++;
-    } else if (changeType === "-") {
-      left.add(oldLine);
-      oldLine++;
-    } else if (changeType === " ") {
-      right.add(newLine);
-      left.add(oldLine);
-      newLine++;
-      oldLine++;
-    }
-    // "\" (no newline marker) and anything else: skip, don't advance counters
+  for (const line of parsePatch(patch ?? "")) {
+    if (line.kind === "added" || line.kind === "context") right.add(line.newLine);
+    if (line.kind === "removed" || line.kind === "context") left.add(line.oldLine);
   }
   return { RIGHT: right, LEFT: left };
 }
@@ -190,11 +171,11 @@ export async function approveAfterFix(ctx: ToolContext): Promise<void> {
   // record the verdict so the opt-in `pullfrog-approval` status check (posted
   // right after this in finalizeSuccessRun) reports success on the reviewed sha.
   ctx.toolState.approval = {
-    wouldApprove: true,
+    wouldApprove: !result.refused,
     sha: headSha,
     url: result.data.html_url,
   };
-  log.info(`» auto-approved #${pullNumber} after fix run (review ${result.data.id})`);
+  log.info(`» posted fix review on #${pullNumber} after fix run (review ${result.data.id})`);
 
   // the approval review is now the durable artifact for this run; drop the
   // redundant fix progress comment (mirrors create_pull_request_review).
@@ -560,6 +541,12 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
             "approved and request_changes are mutually exclusive — set at most one. an approval cannot also block."
           );
         }
+        await recoverReview(ctx);
+        for (const comment of comments) {
+          if (!comment.body?.trim() && comment.suggestion == null) {
+            throw new Error(`Empty comment at ${comment.path}:${comment.line}. Supply text or a suggestion, or remove this entry.`);
+          }
+        }
         if (body) body = fixDoubleEscapedString(body);
 
         // a review posts permanently and cannot be retracted by any tool we
@@ -642,13 +629,6 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
         if (approved && headMoved && !body.trim()) {
           body = `> [!NOTE]\n> This review covers \`${primary.checkoutSha!.slice(0, 7)}\`. Current HEAD \`${prSnapshot.head.sha.slice(0, 7)}\` is not covered.`;
         }
-
-        // gate above guarantees approved ⇒ no outstanding Pullfrog threads, so
-        // "would approve" is exactly the agent's intent. recorded here (not at
-        // finalize) so it survives postReviewCleanup deleting toolState.review;
-        // anchored to the reviewed sha so a mid-run push leaves the new head
-        // unapproved until the follow-up re-review reports.
-        ctx.toolState.approval = { wouldApprove: approved === true, sha: primary.checkoutSha };
 
         // skip empty COMMENT reviews before any GitHub call. see reviewSkipDecision
         // for the cases (no-issues vs empty-downgraded-approve) and why GitHub 422s
@@ -792,49 +772,26 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
           };
         }
 
-        // no body → single-step createReview (no footer needed)
-        // has body → pending + submit so we can build footer with Fix links using review ID
-        //
-        // wrap the submission in `yes.op` so GitHub's transient 422 "internal
-        // error" body (distinct from anchor / body-length / suggestion 422s,
-        // which all cite the specific cause) clears on its own instead of
-        // surfacing through the generic 422 handler — that framing sent the
-        // agent dropping valid inline comments chasing a non-issue.
-        // `rethrow` scopes retries to the transient body only, so real
-        // validation 422s still fail fast.
         if (isCodexReview(ctx) && primary.reviewCoverage) {
           body = appendReviewReceipt(body, await attestReviewReceipt(ctx, createReviewReceipt(`${ctx.repo.owner}/${ctx.repo.name}`, primary.reviewCoverage)));
         }
         let result;
         try {
           result = await yes.mutation({
-            run: () =>
-              body
-                ? createAndSubmitWithFooter(ctx, params, {
-                    body,
-                    approved: approved ?? false,
-                    hasComments: (params.comments?.length ?? 0) > 0,
-                    inlineComments: params.comments?.length ?? 0,
-                    droppedComments: droppedComments.length,
-                  })
-                : createReviewWithStrandedRecovery(ctx, params),
+            run: () => createAndSubmitWithFooter(ctx, params, {
+              body,
+              approved: approved ?? false,
+              hasComments: !!params.comments?.length,
+              inlineComments: params.comments?.length ?? 0,
+              droppedComments: droppedComments.length,
+            }),
             retry: (error, attempt) =>
-              isTransientReviewError(error)
+              !ctx.toolState.reviewDraft && (isTransientReviewError(error) || isTransientOctokitError(error))
                 ? yes.delay(TRANSIENT_REVIEW_RETRY_DELAYS_MS, attempt)
                 : -1,
             name: "review submission",
           })();
         } catch (err: unknown) {
-          // the "would approve" verdict was recorded before this POST; a failed
-          // submit must roll it back so a transient failure cannot fail-open into
-          // an auto-merge with no review actually posted. a later retry re-sets it.
-          if (ctx.toolState.approval) ctx.toolState.approval.wouldApprove = false;
-          // GitHub's transient 422 "internal error" is distinct from anchor /
-          // body-length / suggestion validation failures — framing it with the
-          // generic "likely causes (1)(2)(3)" prompt sends the agent dropping
-          // comments that were never the problem. after bounded in-tool retry
-          // we surface a dedicated message that tells the agent to wait-and-
-          // retry or fall back to a body-only review.
           if (isTransientReviewError(err)) {
             const rawMsg = err instanceof Error ? err.message : String(err);
             throw new Error(
@@ -879,37 +836,8 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
           throw new Error(`createReview returned invalid data: ${JSON.stringify(result.data)}`);
         }
         const reviewId = result.data.id;
-        const reviewNodeId = result.data.node_id;
-        // the verdict was recorded before submission (so it survives cleanup); now that
-        // the review exists, attach its url for the `Pullfrog` check's summary.
-        if (ctx.toolState.approval) ctx.toolState.approval.url = result.data.html_url;
+        recordReview(ctx, result, params.commit_id, approved === true);
         log.info(`» created review ${reviewId} on pull request #${pull_number}`);
-
-        // reviewedSha = what the agent actually reviewed (checkout SHA), not the
-        // submission anchor (current HEAD). this ensures postReviewCleanup dispatches
-        // a follow-up if the agent doesn't handle new commits inline.
-        const actuallyReviewedSha = primary.checkoutSha ?? params.commit_id;
-        ctx.toolState.review = {
-          id: reviewId,
-          nodeId: reviewNodeId,
-          reviewedSha: actuallyReviewedSha,
-        };
-        // pin the approval verdict to the sha actually reviewed, so the
-        // pullfrog-approval check never anchors to a head the agent didn't
-        // review. the gate set a provisional checkoutSha, which is undefined
-        // for a review submitted without checkout_pr — without this, finalize
-        // would fall back to the (possibly moved) live head.
-        if (ctx.toolState.approval) ctx.toolState.approval.sha = actuallyReviewedSha;
-
-        ctx.toolState.wasUpdated = true;
-
-        // a submitted review obsoletes the progress comment — the review IS the
-        // durable artifact. owned here (not in main.ts) so cleanup is atomic with
-        // submission and survives any path out of the run (success, timeout,
-        // crash). deleteProgressComment sets progressComment = null, so a later
-        // report_progress call short-circuits to a no-op.
-        // best-effort: a cleanup failure must not turn a successful review into
-        // a tool-call failure visible to the agent.
         await deleteProgressComment(ctx).catch((err) => {
           log.debug(`progress comment cleanup after review failed: ${err}`);
         });
@@ -1025,144 +953,103 @@ type FooterOpts = {
   droppedComments?: number;
 };
 
-/**
- * clear a pending review draft stranded on the PR by a prior hard-killed run
- * (workflow timeout, OOM) so the next createReview can succeed.
- *
- * GitHub enforces one-pending-review-per-user-per-PR. if the previous process
- * died between createReview(PENDING) and submitReview, the draft remains and
- * the next run's createReview 422s with "already has a pending review".
- * listReviews only exposes PENDING reviews to their author, so filtering on
- * state === "PENDING" is already scoped to the authed token's own draft.
- *
- * if `originalErr` is not a pending-review 422, or no leftover is found, this
- * function rethrows `originalErr` so the caller surfaces the original failure.
- * delete failures with 404 (draft already gone) or 422 (draft submitted by a
- * concurrent caller) are swallowed — the caller's retry will succeed in both
- * cases. any other delete error is rethrown unchanged.
- *
- * known limitation: if two runs on the SAME PR share the authed token and
- * overlap in time, the loser's createReview 422s on the winner's still-active
- * draft. recovery would then delete the winner's active draft and the
- * winner's submitReview would 404. this is not distinguishable from a
- * genuinely-stranded draft via the review object alone (PENDING reviews
- * expose no created_at timestamp, and both reviews are authored by the same
- * bot user). rely on workflow-level concurrency controls (e.g. a concurrency
- * key keyed to the PR number) to prevent overlap.
- */
-export async function clearStrandedPendingReview(
-  ctx: ToolContext,
-  params: { owner: string; repo: string; pull_number: number; originalErr: unknown }
-): Promise<void> {
-  const originalErr = params.originalErr;
-  const msg = originalErr instanceof Error ? originalErr.message.toLowerCase() : "";
-  if (getHttpStatus(originalErr) !== 422 || !msg.includes("pending review")) throw originalErr;
-  // if listReviews itself fails (5xx, rate limit, etc), surface the ORIGINAL
-  // 422 rather than the listing failure — "pending review conflict" is the
-  // real blocker the caller needs to see. hiding it behind a transient 502
-  // sent agents chasing phantom server errors instead of retrying the
-  // conflict. log the listing failure for diagnosis but do not mask.
-  const reviews = await ctx.octokit
-    .paginate(ctx.octokit.rest.pulls.listReviews, {
-      owner: params.owner,
-      repo: params.repo,
-      pull_number: params.pull_number,
-      per_page: 100,
-    })
-    .catch((listErr: unknown) => {
-      // surface at info so operators not running at debug still see that
-      // recovery was attempted (and why) before the original 422 bubbles up.
-      log.info(
-        `» listReviews failed during pending-review cleanup, surfacing original 422: ${listErr instanceof Error ? listErr.message : String(listErr)}`
-      );
-      throw originalErr;
-    });
-  const leftover = reviews.find((r) => r.state === "PENDING");
-  if (!leftover?.id) throw originalErr;
-  log.info(
-    `» clearing leftover pending review ${leftover.id} (likely stranded by a killed prior run)`
-  );
+type ReviewParams = RestEndpointMethodTypes["pulls"]["createReview"]["parameters"];
+type PublishedReview = RestEndpointMethodTypes["pulls"]["submitReview"]["response"]["data"];
+
+export type ReviewDraft = Pick<ReviewParams, "owner" | "repo" | "pull_number"> & {
+  review_id: number;
+  sha: string | undefined;
+  event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+  approved: boolean;
+  refused: boolean;
+};
+
+function recordReview(ctx: ToolContext, result: { data: PublishedReview; refused: boolean }, sha: string | undefined, approved: boolean) {
+  const { data } = result;
+  ctx.toolState.review = { id: data.id, nodeId: data.node_id, reviewedSha: sha };
+  ctx.toolState.approval = { wouldApprove: approved && !result.refused, sha, url: data.html_url };
+  ctx.toolState.wasUpdated = true;
+}
+
+const expectedReviewState = { APPROVE: "APPROVED", COMMENT: "COMMENTED", REQUEST_CHANGES: "CHANGES_REQUESTED" };
+
+async function settleDraft(ctx: ToolContext, draft: ReviewDraft) {
+  const { owner, repo, pull_number, review_id, event, sha, refused } = draft;
+  const id = { owner, repo, pull_number, review_id };
+  const pulls = ctx.octokit.rest.pulls;
+  const { data } = await pulls.getReview(id);
+  if (data.id !== review_id || (sha && data.commit_id !== sha)) {
+    throw new Error(`Cannot confirm the revision for review ${review_id}.`);
+  }
+  if (data.state === "PENDING") {
+    await pulls.deletePendingReview(id);
+    delete ctx.toolState.reviewDraft;
+    return;
+  }
+  if (data.state !== expectedReviewState[event]) {
+    throw new Error(`Review ${review_id} has unexpected state ${data.state}.`);
+  }
+  delete ctx.toolState.reviewDraft;
+  log.info(`» confirmed review ${review_id} was published after a lost response`);
+  return { data, refused };
+}
+
+export async function recoverReview(ctx: ToolContext) {
+  const draft = ctx.toolState.reviewDraft;
+  if (!draft) return;
+  const published = await settleDraft(ctx, draft);
+  if (published) recordReview(ctx, published, draft.sha, draft.approved);
+}
+
+async function createPendingReview(ctx: ToolContext, params: ReviewParams) {
+  const { owner, repo, pull_number } = params;
+  const pulls = ctx.octokit.rest.pulls;
+  const create = async () => (await pulls.createReview(params)).data;
   try {
-    await ctx.octokit.rest.pulls.deletePendingReview({
-      owner: params.owner,
-      repo: params.repo,
-      pull_number: params.pull_number,
-      review_id: leftover.id,
+    return await create();
+  } catch (error) {
+    const conflict = getHttpStatus(error) === 422 && /pending review/i.test(String(error));
+    if (!conflict && !isTransientOctokitError(error) && !isTransientReviewError(error)) throw error;
+    const pr = { owner, repo, pull_number };
+    const reviews = await ctx.octokit.paginate(pulls.listReviews, { ...pr, per_page: 100 }).catch(() => []);
+    const pending = reviews.find(r => r.state === "PENDING" && isPullfrog(r.user?.login));
+    if (pending && pending.body === params.body && pending.commit_id === params.commit_id) return pending;
+    if (!conflict || !pending) throw error;
+    const createdAt = pending.body?.match(/^<!-- prfrog-pending:(\d+):[a-f0-9-]+ -->$/)?.[1];
+    if (createdAt && Date.now() - Number(createdAt) < 120_000) {
+      throw Object.assign(new Error("Another review is being published. Retry shortly."), { status: 503 });
+    }
+    await pulls.deletePendingReview({ ...pr, review_id: pending.id }).catch(err => {
+      if (![404, 422].includes(getHttpStatus(err) ?? 0)) throw err;
     });
-  } catch (cleanupErr) {
-    const cleanupStatus = getHttpStatus(cleanupErr);
-    if (cleanupStatus !== 404 && cleanupStatus !== 422) throw cleanupErr;
-    log.debug(`» delete of leftover pending ${leftover.id} no-op (status ${cleanupStatus})`);
+    return create();
   }
 }
 
-/**
- * single-step createReview (event != PENDING) with stranded-draft recovery.
- * the body path goes through createAndSubmitWithFooter which already recovers
- * from a stranded PENDING draft at its own createReview call. the no-body path
- * used to call createReview directly with no recovery — so a PR whose previous
- * body-path run crashed between createReview(PENDING) and submitReview would
- * permanently 422 any subsequent no-body review (approve-with-no-feedback or
- * comments-only) until a body-path run happened to clear the draft.
- */
-export async function createReviewWithStrandedRecovery(
-  ctx: ToolContext,
-  params: RestEndpointMethodTypes["pulls"]["createReview"]["parameters"]
-): Promise<Awaited<ReturnType<typeof ctx.octokit.rest.pulls.createReview>>> {
+async function createAndSubmitWithFooter(ctx: ToolContext, params: ReviewParams, opts: FooterOpts) {
+  if (!params.event) throw new Error("Missing review event");
+  const { event, ...pendingParams } = params;
+  const pending = await createPendingReview(ctx, {
+    ...pendingParams,
+    body: `<!-- prfrog-pending:${Date.now()}:${randomUUID()} -->`,
+  });
+  if (!pending.id) throw new Error("GitHub did not return a pending review ID");
+  const draft: ReviewDraft = {
+    owner: params.owner, repo: params.repo, pull_number: params.pull_number,
+    review_id: pending.id, sha: params.commit_id, event,
+    approved: opts.approved, refused: false,
+  };
+  ctx.toolState.reviewDraft = draft;
   try {
-    return await ctx.octokit.rest.pulls.createReview(params);
-  } catch (err) {
-    await clearStrandedPendingReview(ctx, {
-      owner: params.owner,
-      repo: params.repo,
-      pull_number: params.pull_number,
-      originalErr: err,
-    });
-    return await ctx.octokit.rest.pulls.createReview(params);
-  }
-}
-
-export async function createAndSubmitWithFooter(
-  ctx: ToolContext,
-  params: RestEndpointMethodTypes["pulls"]["createReview"]["parameters"],
-  opts: FooterOpts
-): Promise<Awaited<ReturnType<typeof ctx.octokit.rest.pulls.submitReview>>> {
-  // create as PENDING (strip event) so we get the review ID before publishing
-  const { event: _, ...pendingParams } = params;
-  let pending: Awaited<ReturnType<typeof ctx.octokit.rest.pulls.createReview>>;
-  try {
-    pending = await ctx.octokit.rest.pulls.createReview(pendingParams);
-  } catch (err) {
-    await clearStrandedPendingReview(ctx, {
-      owner: params.owner,
-      repo: params.repo,
-      pull_number: params.pull_number,
-      originalErr: err,
-    });
-    pending = await ctx.octokit.rest.pulls.createReview(pendingParams);
-  }
-  if (!pending.data.id) {
-    throw new Error(`createReview returned invalid data: ${JSON.stringify(pending.data)}`);
-  }
-
-  // once the pending draft exists, GitHub only allows one pending review per
-  // user per PR — so ANY failure between here and successful submit must
-  // clean up, not just a submitReview throw. getApiUrl() can throw if
-  // API_URL is misconfigured, and future footer-building changes could
-  // introduce new throw paths. keep the whole body wrapped.
-  try {
-    // Fix buttons are suppressed on approving reviews — those are mergeable
-    // by definition (the `> ✅ No new issues found.` tier, with no inline
-    // comments), so dispatching a fix run would be a UX trap.
     const customParts: string[] = [];
     if (!opts.approved) {
       const apiUrl = getApiUrl();
       if (opts.hasComments) {
-        const fixAllUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix&review_id=${pending.data.id}`;
-        const fixApprovedUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix-approved&review_id=${pending.data.id}`;
+        const fixAllUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix&review_id=${pending.id}`;
+        const fixApprovedUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix-approved&review_id=${pending.id}`;
         customParts.push(`[Fix all ➔](${fixAllUrl})`, `[Fix 👍s ➔](${fixApprovedUrl})`);
       } else {
-        const fixUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix&review_id=${pending.data.id}`;
+        const fixUrl = `${apiUrl}/trigger/${ctx.repo.owner}/${ctx.repo.name}/${params.pull_number}?action=fix&review_id=${pending.id}`;
         customParts.push(`[Fix it ➔](${fixUrl})`);
       }
     }
@@ -1181,43 +1068,41 @@ export async function createAndSubmitWithFooter(
       owner: ctx.repo.owner,
     });
 
-    return await ctx.octokit.rest.pulls.submitReview({
+    const submit = (body: string) => ctx.octokit.rest.pulls.submitReview({
       owner: params.owner,
       repo: params.repo,
       pull_number: params.pull_number,
-      review_id: pending.data.id,
-      event: params.event!,
-      body: opts.body + footer,
+      review_id: pending.id,
+      event: draft.event,
+      body,
     });
-  } catch (err) {
-    // anything failed after the pending draft was created. leaving the draft
-    // on the PR would cause the agent's retry to fail with "already has a
-    // pending review" (GitHub's one-pending-per-user-per-PR limit). best-effort
-    // cleanup so retries start from a clean slate. the cleanup itself may
-    // 404/422 (review already submitted by a concurrent caller, or the PR
-    // was closed mid-flight) — log and swallow those so the original error
-    // isn't masked.
+    let result;
     try {
-      await ctx.octokit.rest.pulls.deletePendingReview({
-        owner: params.owner,
-        repo: params.repo,
-        pull_number: params.pull_number,
-        review_id: pending.data.id,
-      });
-      log.debug(`» deleted leftover pending review ${pending.data.id} after failure`);
-    } catch (cleanupErr) {
-      log.debug(
-        `» failed to delete pending review ${pending.data.id}: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`
-      );
+      const text = opts.body || (opts.hasComments ? "See inline comments." : "");
+      result = await submit(text ? text + footer : "");
+    } catch (err) {
+      if (event === "COMMENT" || getHttpStatus(err) !== 422 ||
+          !(err instanceof Error) || !/without explicit repository access/i.test(err.message)) throw err;
+      draft.event = "COMMENT";
+      draft.refused = true;
+      const note = "> ℹ️ GitHub requires explicit repository access for a binding verdict. This review is a comment.";
+      result = await submit([opts.body, note].filter(Boolean).join("\n\n") + footer);
     }
+    if (result.data.id !== pending.id || (result.data.commit_id && result.data.commit_id !== draft.sha) ||
+        (result.data.state && result.data.state !== expectedReviewState[draft.event])) {
+      throw new Error("GitHub returned an unexpected review");
+    }
+    delete ctx.toolState.reviewDraft;
+    return { data: result.data, refused: draft.refused };
+  } catch (err) {
+    const published = await settleDraft(ctx, draft).catch((cause) => {
+      throw new Error(`Could not verify review ${draft.review_id}. Retry the same call to check it before publishing again. ${cause}`, { cause: err });
+    });
+    if (published) return published;
     throw err;
   }
 }
 
-/**
- * report the review node ID so the WorkflowRun is marked as "review submitted".
- * exported for use in main.ts post-agent cleanup.
- */
 export async function reportReviewNodeId(
   ctx: ToolContext,
   params: { nodeId: string }
