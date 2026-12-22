@@ -10,6 +10,7 @@ const attempt = { ...repo, runId: "1", runAttempt: "1", runtimeInstance: "instan
 async function setup(percentages = [10, 20]) {
   const t = convexTest(schema, modules);
   const ids = [];
+  const earliestReset = Math.floor(Date.now() / 1000) + 100;
   for (const [i, usedPercent] of percentages.entries()) {
     const id = await t.mutation(internal.codexAccounts.enroll, {
       owner: "owner", repo: null, label: `Private ${i}`, providerAccountId: `provider-${i}`, ciphertext: "ciphertext", iv: "iv",
@@ -17,11 +18,11 @@ async function setup(percentages = [10, 20]) {
     ids.push(id);
     await t.mutation(internal.codexQuota.record, {
       accountId: id, generation: 1, credentialVersion: 1, observedAt: Date.now(),
-      result: { status: usedPercent < 100 ? "available" : "exhausted", weekly: { usedPercent, windowSeconds: 604800, resetAt: Math.floor(Date.now() / 1000) + 100 + i } },
+      result: { status: usedPercent < 100 ? "available" : "exhausted", weekly: { usedPercent, windowSeconds: 604800, resetAt: earliestReset + percentages.length - 1 - i } },
     });
   }
   await t.mutation(internal.codexAccounts.configurePool, { ...repo, accountIds: ids, enabled: true });
-  return { t, ids };
+  return { t, ids, earliestReset };
 }
 
 describe("Codex assignment reservation", () => {
@@ -42,8 +43,10 @@ describe("Codex assignment reservation", () => {
   });
 
   it("reports earliest reset when every account is exhausted", async () => {
-    const { t } = await setup([100, 100]);
-    expect(await t.mutation(internal.codexAssignments.reserve, attempt)).toEqual({ status: "denied", reason: "exhausted", retryAt: Math.floor(Date.now() / 1000) + 100 });
+    const { t, earliestReset } = await setup([100, 100]);
+    expect(await t.mutation(internal.codexAssignments.reserve, attempt)).toEqual({
+      status: "denied", reason: "exhausted", retryAt: earliestReset,
+    });
   });
 
   it("recovers active same-instance requests and rejects duplicate preflight and competing instances", async () => {
