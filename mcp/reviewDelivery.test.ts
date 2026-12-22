@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { initToolState, primaryRepoState } from "../toolState.ts";
 import { addTools } from "./shared.ts";
-import { CreatePullRequestReviewTool, recoverReview } from "./review.ts";
+import { CreatePullRequestReviewTool, MAX_EMPTY_COMMENT_REFUSALS, recoverReview } from "./review.ts";
 import type { ToolContext } from "./server.ts";
 
 const posted = { id: 8, commit_id: "head", node_id: "node", state: "APPROVED" };
@@ -126,4 +126,23 @@ it("keeps a second submission on the old revision until checkout actually moves"
   expect(primaryRepoState(toolState).beforeSha).toBe("head");
   expect(await submit(approve)).not.toHaveProperty("isError", true);
   expect(pulls.createReview).toHaveBeenCalledTimes(1);
+});
+
+it("bounds empty inline retries and delivers the intact feedback without a binding verdict", async () => {
+  const { pulls, toolState, submit } = fixture();
+  const comments = [{ path: "file", line: 2, body: " " }, { path: "file", line: 1, body: "Check this path." }];
+  const input = { ...approve, body: "> ℹ️ See the inline feedback.", comments };
+  for (let n = 0; n < MAX_EMPTY_COMMENT_REFUSALS; n++) expect(await submit(input)).toHaveProperty("isError", true);
+  expect(pulls.get).not.toHaveBeenCalled();
+  expect(await submit({ ...approve, comments: comments.slice(0, 1) })).toHaveProperty("isError", true);
+  expect(pulls.createReview).not.toHaveBeenCalled();
+  pulls.submitReview.mockResolvedValueOnce({ data: { ...posted, state: "COMMENTED" } });
+  expect(await submit(input)).not.toHaveProperty("isError", true);
+  expect(pulls.createReview).toHaveBeenCalledWith(expect.objectContaining({
+    comments: [expect.objectContaining({ body: "Check this path." })],
+  }));
+  expect(pulls.submitReview).toHaveBeenCalledWith(expect.objectContaining({
+    event: "COMMENT", body: expect.stringMatching(/See the inline feedback[\s\S]*file:2[\s\S]*missing comment text/),
+  }));
+  expect(toolState.approval?.wouldApprove).toBe(false);
 });

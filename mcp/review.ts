@@ -365,6 +365,7 @@ export function isDegenerateReviewBody(body: string): boolean {
  * converts that unbounded loop into a run-visible failure.
  */
 export const MAX_CONSECUTIVE_NOOP_SUBMISSIONS = 4;
+export const MAX_EMPTY_COMMENT_REFUSALS = 8;
 
 /**
  * decide whether to skip a review submission before any network call.
@@ -431,7 +432,7 @@ export function formatDroppedCommentsNote(dropped: DroppedComment[]): string {
   if (remainder > 0) shown.push(`- …and ${remainder} more dropped comment(s) not shown`);
   return (
     `\n\n---\n\n` +
-    `**Note:** ${dropped.length} inline comment(s) dropped because they did not anchor to lines inside the PR diff:\n` +
+    `**Note:** ${dropped.length} inline comment(s) dropped:\n` +
     shown.join("\n")
   );
 }
@@ -487,7 +488,7 @@ export const CreatePullRequestReview = type({
       )
       .optional(),
     body: type.string
-      .describe("Explanatory comment text (optional if suggestion is provided)")
+      .describe("Non-empty text, required unless suggestion is a string")
       .optional(),
     // `null` means "no suggestion" — the shape models reach for when they are
     // filling every key of a schema. rejecting it re-emitted the whole review
@@ -540,10 +541,18 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
           );
         }
         await recoverReview(ctx);
-        for (const comment of comments) {
-          if (!comment.body?.trim() && comment.suggestion == null) {
-            throw new Error(`Empty comment at ${comment.path}:${comment.line}. Supply text or a suggestion, or remove this entry.`);
+        const empty = comments.filter((c) => !c.body?.trim() && c.suggestion == null);
+        if (empty.length) {
+          if (++ctx.toolState.emptyCommentRefusals <= MAX_EMPTY_COMMENT_REFUSALS) {
+            const where = empty.map((c) => `${c.path}:${c.line}`).join(", ");
+            throw new Error(`Empty comments at ${where}. Supply text or a suggestion for each, or remove these entries.`);
           }
+          comments = comments.filter((c) => !empty.includes(c));
+          if (!body.trim() && !comments.length) {
+            throw new Error("No review text remains. Stop resending empty comments and supply a verdict in the review body.");
+          }
+          approved = false;
+          request_changes = false;
         }
         if (body) body = fixDoubleEscapedString(body);
 
@@ -737,14 +746,17 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
         // pre-validate inline comments against the current PR diff. drop any
         // comment that does not anchor to a line inside a hunk, rather than
         // letting GitHub 422 and sink the whole review.
-        let droppedComments: DroppedComment[] = [];
+        const droppedComments: DroppedComment[] = empty.map((c) => ({
+          path: c.path, line: c.line, side: c.side ?? "RIGHT", startLine: c.start_line ?? undefined,
+          reason: "missing comment text",
+        }));
         if (reviewComments.length > 0) {
           const commentableMap = await buildCommentableMap(ctx, pull_number);
           const validation = validateInlineComments(reviewComments, commentableMap);
-          droppedComments = validation.dropped;
-          if (droppedComments.length > 0) {
+          droppedComments.push(...validation.dropped);
+          if (validation.dropped.length > 0) {
             log.info(
-              `dropping ${droppedComments.length}/${reviewComments.length} inline comment(s) that do not anchor to PR diff lines`
+              `dropping ${validation.dropped.length}/${reviewComments.length} inline comment(s) that do not anchor to PR diff lines`
             );
           }
           // always reassign so all-dropped reviews leave params.comments empty

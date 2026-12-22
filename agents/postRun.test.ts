@@ -11,6 +11,7 @@ function makeToolState(overrides: Partial<ToolState> = {}): ToolState {
     hadProgressComment: true,
     prepushFailureCount: 0,
     noopReviewSubmissions: 0,
+    emptyCommentRefusals: 0,
     backgroundProcesses: new Map(),
     usageEntries: [],
     ...overrides,
