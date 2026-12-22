@@ -2,10 +2,14 @@ import { log } from "./cli.ts";
 import { $ } from "./shell.ts";
 
 type ComputeIncrementalDiffParams = {
-  baseBranch: string;
   beforeSha: string;
   headSha: string;
+  oldBase: string;
+  newBase: string;
+  prefetch: (revs: string[], paths: string[] | undefined) => Promise<void>;
 };
+
+const MAX_PREFETCH_PATHS = 5000;
 
 /**
  * computes the incremental diff between two versions of a PR using range-diff
@@ -41,35 +45,27 @@ export type IncrementalDiffResult =
   | { status: "ok"; diff: string }
   /** range-diff ran and the two versions are identical */
   | { status: "empty" }
-  /** range-diff could not run — most often `beforeSha` has no ancestry to
-   *  merge-base against on a shallow clone. distinct from "empty" on purpose:
-   *  they were the same `null` before, so `checkout_pr` could not tell the
-   *  agent whether there was nothing to see or whether we had simply failed.
-   *  see #1139. */
   | { status: "unavailable"; reason: string };
 
-export function computeIncrementalDiff(
+export async function computeIncrementalDiff(
   params: ComputeIncrementalDiffParams
-): IncrementalDiffResult {
+): Promise<IncrementalDiffResult> {
   try {
-    // $1=beforeSha, $2=baseBranch, $3=headSha
-    const raw = $(
-      "sh",
-      [
-        "-c",
-        'old_base=$(git merge-base "$1" "origin/$2") && ' +
-          'new_base=$(git merge-base "$3" "origin/$2") && ' +
-          "git range-diff --no-color " +
-          '"$old_base..$(git commit-tree "$1^{tree}" -p "$old_base" -m x)" ' +
-          '"$new_base..$(git commit-tree "$3^{tree}" -p "$new_base" -m x)"',
-        "--",
-        params.beforeSha,
-        params.baseBranch,
-        params.headSha,
-      ],
-      { log: false }
-    );
-
+    const revs = [params.oldBase, params.newBase, params.beforeSha, params.headSha];
+    await params.prefetch(revs, changedPaths(params));
+    const replayed =
+      params.oldBase === params.newBase
+        ? null
+        : replay({ sha: params.beforeSha, from: params.oldBase, onto: params.newBase });
+    const range = (base: string, tree: string) => {
+      const commit = git(["commit-tree", `${tree}^{tree}`, "-p", base, "-m", "x"]);
+      return `${base}..${commit}`;
+    };
+    const raw = $("git", [
+      "range-diff", "--no-color", "--creation-factor=1000",
+      range(replayed ? params.newBase : params.oldBase, replayed ?? params.beforeSha),
+      range(params.newBase, params.headSha),
+    ], { log: false });
     const processed = postProcessRangeDiff(raw);
     return processed === null ? { status: "empty" } : { status: "ok", diff: processed };
   } catch (e) {
@@ -82,24 +78,46 @@ export function computeIncrementalDiff(
   }
 }
 
+function git(args: string[]): string {
+  return $("git", args, { log: false }).trim();
+}
+
+function changedPaths(params: ComputeIncrementalDiffParams): string[] | undefined {
+  const changed = (from: string, to: string) =>
+    git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]).split("\0");
+  try {
+    const paths = new Set([
+      ...changed(params.oldBase, params.beforeSha),
+      ...changed(params.newBase, params.headSha),
+    ]);
+    paths.delete("");
+    return paths.size > MAX_PREFETCH_PATHS ? undefined : [...paths];
+  } catch {
+    return undefined;
+  }
+}
+
+function replay(params: { sha: string; from: string; onto: string }): string | null {
+  try {
+    return git([
+      "merge-tree",
+      "--write-tree",
+      `--merge-base=${params.from}`,
+      params.onto,
+      params.sha,
+    ]);
+  } catch {
+    log.info(
+      `» incremental diff: ${params.sha.slice(0, 7)} does not replay onto the new base; comparing each on its own`
+    );
+    return null;
+  }
+}
+
 function isDiffPrefix(ch: string): boolean {
   return ch === " " || ch === "+" || ch === "-";
 }
 
-/**
- * transforms git range-diff output into a clean incremental diff.
- *
- * range-diff content lines have two prefix characters:
- *   1st (outer): range-diff level — space (same in both), + (new only), - (old only)
- *   2nd (inner): original diff level — space (context), + (added), - (removed)
- *
- * stripping the inner prefix produces a standard unified-diff-like output where
- * +/- means "changed between PR versions" rather than "changed vs base branch".
- *
- * uses a streaming approach: a ring buffer of before-context lines is flushed when
- * a change is hit, then afterCount lines of after-context are emitted directly.
- * nearest preceding ## / @@ headers are force-included when outside the context window.
- */
 export function postProcessRangeDiff(raw: string, contextLines = 3): string | null {
   if (!raw.trim()) return null;
   if (/^\d+:\s+\w+\s+=\s+\d+:/m.test(raw)) return null;
@@ -107,6 +125,8 @@ export function postProcessRangeDiff(raw: string, contextLines = 3): string | nu
   type Line = { prefix: string; from: number; to: number; seq: number };
 
   const beforeBuf: Line[] = [];
+  let lastOuterHdr: Line | null = null;
+  let outerHdrEmitted = true;
   let lastFileHdr: Line | null = null;
   let lastHunkHdr: Line | null = null;
   let fileHdrEmitted = true;
@@ -122,17 +142,35 @@ export function postProcessRangeDiff(raw: string, contextLines = 3): string | nu
     if (lastEmittedSeq >= 0 && line.seq > lastEmittedSeq + 1) out += (out ? "\n" : "") + "...";
     out += (out ? "\n" : "") + line.prefix + raw.slice(line.from, line.to);
     lastEmittedSeq = line.seq;
+    if (lastOuterHdr?.seq === line.seq) outerHdrEmitted = true;
     if (lastFileHdr?.seq === line.seq) fileHdrEmitted = true;
     if (lastHunkHdr?.seq === line.seq) hunkHdrEmitted = true;
   }
 
   function flushBefore() {
-    if (lastFileHdr && !fileHdrEmitted) emit(lastFileHdr);
-    if (lastHunkHdr && !hunkHdrEmitted) emit(lastHunkHdr);
-    for (const line of beforeBuf) {
-      if (line.seq > lastEmittedSeq) emit(line);
+    const headers = [
+      outerHdrEmitted ? null : lastOuterHdr,
+      fileHdrEmitted ? null : lastFileHdr,
+      hunkHdrEmitted ? null : lastHunkHdr,
+    ].filter((line): line is Line => line !== null);
+    const pending = [...headers, ...beforeBuf.filter((line) => line.seq > lastEmittedSeq)].sort(
+      (a, b) => a.seq - b.seq
+    );
+    for (const [i, line] of pending.entries()) {
+      if (pending[i - 1]?.seq !== line.seq) emit(line);
     }
     beforeBuf.length = 0;
+  }
+
+  function isFileHeader(pos: number): boolean {
+    return raw.startsWith("## ", pos) && !raw.startsWith("## Commit message", pos);
+  }
+
+  function markFileHeader(line: Line, emitted: boolean) {
+    lastFileHdr = line;
+    fileHdrEmitted = emitted;
+    lastHunkHdr = null;
+    hunkHdrEmitted = true;
   }
 
   let cursor = 0;
@@ -145,7 +183,21 @@ export function postProcessRangeDiff(raw: string, contextLines = 3): string | nu
       continue;
     }
 
-    if (lineEnd - cursor >= 5 && raw.startsWith("    ", cursor)) {
+    if (raw.startsWith("    @@", cursor)) {
+      const label = raw.slice(cursor + 4, lineEnd);
+      lastOuterHdr =
+        label === "@@ Metadata" || label === "@@ Commit message"
+          ? null
+          : { prefix: "", from: cursor + 4, to: lineEnd, seq };
+      outerHdrEmitted = false;
+      lastFileHdr = null;
+      fileHdrEmitted = true;
+      lastHunkHdr = null;
+      hunkHdrEmitted = true;
+      beforeBuf.length = 0;
+      afterRemaining = 0;
+      seq++;
+    } else if (lineEnd - cursor >= 5 && raw.startsWith("    ", cursor)) {
       const prefix = raw[cursor + 4];
       if (isDiffPrefix(prefix)) {
         const contentPos = cursor + 5;
@@ -158,16 +210,13 @@ export function postProcessRangeDiff(raw: string, contextLines = 3): string | nu
         } else if (isDiffPrefix(raw[contentPos])) {
           isChange = isOuterChange;
           line = { prefix, from: contentPos + 1, to: lineEnd, seq };
+          if (raw[contentPos] === " " && isFileHeader(contentPos + 1)) {
+            markFileHeader(line, isChange);
+          }
         } else {
           line = { prefix, from: contentPos, to: lineEnd, seq };
-          if (
-            raw.startsWith("## ", contentPos) &&
-            !raw.startsWith("## Commit message", contentPos)
-          ) {
-            lastFileHdr = line;
-            fileHdrEmitted = false;
-            lastHunkHdr = null;
-            hunkHdrEmitted = true;
+          if (isFileHeader(contentPos)) {
+            markFileHeader(line, false);
           } else if (
             raw.startsWith("@@", contentPos) &&
             !raw.startsWith("@@ Metadata", contentPos)

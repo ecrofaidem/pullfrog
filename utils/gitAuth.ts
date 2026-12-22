@@ -256,7 +256,54 @@ export async function $gitFetchWithDeepen(
     log.info(
       `» ${label ?? "git fetch"} hit shallow-unreachable error, retrying with --deepen=${DEEPEN_RETRY_DEPTH}`
     );
-    const retryArgs = args.filter((a) => !a.startsWith("--depth="));
+    const retryArgs = args.filter((a) => !a.startsWith("--depth=") && !a.startsWith("--deepen="));
     return await $git("fetch", [`--deepen=${DEEPEN_RETRY_DEPTH}`, ...retryArgs], options);
+  }
+}
+
+function isPartialClone(): boolean {
+  return ["extensions.partialclone", "remote.origin.promisor"].some(
+    (key) => $("git", ["config", "--default", "", "--get", key], { log: false }).trim() !== ""
+  );
+}
+
+function listMissingObjects(params: { revs: string[]; paths?: string[] | undefined }): string[] {
+  const pathspec = params.paths ? ["--sparse", "--", ...params.paths] : [];
+  const args = ["rev-list", "--quiet", "--objects", "--no-walk", "--missing=print"];
+  return $("git", ["--literal-pathspecs", ...args, ...params.revs, ...pathspec], {
+    log: false,
+  })
+    .split("\n")
+    .filter((line) => line.startsWith("?"))
+    .map((line) => line.slice(1));
+}
+
+export async function prefetchPromisedObjects(
+  params: GitAuthOptions & { revs: string[]; paths?: string[] | undefined }
+): Promise<void> {
+  if (!isPartialClone() || params.paths?.length === 0) return;
+  let missing = listMissingObjects(params);
+  for (let round = 0; missing.length && round < 8; round++) {
+    params.signal?.throwIfAborted();
+    await $gitFetchWithDeepen(
+      [
+        "origin",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--recurse-submodules=no",
+        "--filter=blob:none",
+        "--stdin",
+      ],
+      {
+        ...params,
+        input: `${missing.join("\n")}\n`,
+        config: ["fetch.negotiationAlgorithm=noop"],
+      },
+      "promised objects"
+    );
+    log.info(`» fetched ${missing.length} promised objects`);
+    const remaining = listMissingObjects(params);
+    if (remaining.join() === missing.join()) return;
+    missing = remaining;
   }
 }

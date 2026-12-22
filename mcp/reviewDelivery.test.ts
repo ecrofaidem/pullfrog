@@ -116,3 +116,14 @@ it("blocks a concurrent MCP submission until the first write settles", async () 
   expect(toolState.writesInFlight?.size).toBe(0);
   expect(pulls.createReview).toHaveBeenCalledTimes(1);
 });
+
+it("keeps a second submission on the old revision until checkout actually moves", async () => {
+  const { pulls, submit, toolState } = fixture();
+  pulls.get.mockResolvedValue({ data: { head: { sha: "new" }, user: { login: "author" } } });
+  pulls.submitReview.mockResolvedValue({ data: { ...posted, state: "COMMENTED" } });
+  expect(await submit(approve)).not.toHaveProperty("isError", true);
+  expect(primaryRepoState(toolState).checkoutSha).toBe("head");
+  expect(primaryRepoState(toolState).beforeSha).toBe("head");
+  expect(await submit(approve)).not.toHaveProperty("isError", true);
+  expect(pulls.createReview).toHaveBeenCalledTimes(1);
+});

@@ -281,9 +281,6 @@ export type DuplicateReviewDecision = {
  * always redundant: the first review is the record, and the duplicate just
  * adds noise to the PR.
  *
- * legitimate follow-up reviews after new commits ARE allowed: the
- * new-commits-mid-review path advances the primary repo state's checkoutSha past the
- * previously reviewed sha, and a subsequent checkout_pr advances it again.
  * any call where checkoutSha has moved past the prior reviewedSha is a real
  * follow-up and goes through. anything else — same sha, or no checkoutSha
  * to compare against — is a duplicate.
@@ -847,7 +844,6 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
           const toSha = latestHeadSha;
           if (!isCodexReview(ctx)) {
             primary.beforeSha = fromSha;
-            primary.checkoutSha = toSha;
           }
 
           log.info(
