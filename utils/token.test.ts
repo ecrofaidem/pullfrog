@@ -22,6 +22,25 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
+it("limits the review CLI to reads and does not expose a caller-supplied token as read-only", async () => {
+  acquire.mockResolvedValueOnce("gh");
+  const input = { ...params, authorPermission: "write", push: "disabled", readOnlyCli: true } as const;
+  const tokens = await resolveTokens(input);
+  expect(tokens.ghToken).toBe("gh");
+  expect(acquire.mock.calls[0]![0]?.permissions).toEqual({ contents: "read" });
+  expect(acquire.mock.calls[2]![0]?.permissions).toEqual({ contents: "read", checks: "read", actions: "read", issues: "read", pull_requests: "read" });
+  await tokens[Symbol.asyncDispose]();
+  vi.stubEnv("GH_TOKEN", "external");
+  await using external = await resolveTokens(input);
+  expect(external.ghToken).toBeUndefined();
+});
+
+it("omits workflow permission on an outsider's thread", async () => {
+  await using tokens = await resolveTokens({ ...params, workflows: false });
+  expect(tokens.gitToken).toBe("git");
+  expect(acquire.mock.calls[0]![0]?.permissions).toEqual({ contents: "write" });
+});
+
 it("preserves scope across repeated read-token refreshes and stale requests", async () => {
   acquire.mockResolvedValueOnce("read1").mockResolvedValueOnce("read2").mockResolvedValueOnce("read3");
   const xrepo = { mode: "explicit" as const, read: ["app", "docs"], write: ["app"] };

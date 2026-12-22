@@ -76,6 +76,8 @@ export type TokenRef = {
 
 type ResolveTokensParams = {
   push: PushPermission;
+  readOnlyCli?: boolean;
+  workflows?: boolean;
   // the triggering user's repo role, resolved server-side before dispatch. the
   // `gh` token's scope is derived from it; `undefined` withholds the token.
   authorPermission: AuthorPermission | undefined;
@@ -133,7 +135,7 @@ export async function resolveTokens(params: ResolveTokensParams): Promise<TokenR
       readToken: params.xrepo ? externalToken : undefined,
       // the scope is the user's to choose here, but the role threshold still
       // decides whether the agent gets a CLI credential at all.
-      ghToken: mirrorRolePermissions(params.authorPermission) ? externalToken : undefined,
+      ghToken: !params.readOnlyCli && mirrorRolePermissions(params.authorPermission) ? externalToken : undefined,
       async [Symbol.asyncDispose]() {
         mcpTokenValue = undefined;
         // GH_TOKEN isn't acquired here, so it's not revoked here either
@@ -194,11 +196,12 @@ export async function resolveTokens(params: ResolveTokensParams): Promise<TokenR
   try {
     const writeRepos = params.xrepo?.write;
     const git = await scopedToken("git", params.push === "disabled"
-      ? { contents: "read" } : { contents: "write", workflows: "write" }, writeRepos);
+      ? { contents: "read" }
+      : params.workflows === false ? { contents: "write" } : { contents: "write", workflows: "write" }, writeRepos);
     const mcp = await scopedToken("MCP", {
       contents: "write", pull_requests: "write", issues: "write", checks: "write", actions: "write",
     }, writeRepos);
-    const ghPermissions = mirrorRolePermissions(params.authorPermission);
+    const ghPermissions = mirrorRolePermissions(params.authorPermission, params.readOnlyCli);
     const gh = ghPermissions ? await scopedToken("gh", ghPermissions) : undefined;
     const read = params.xrepo ? await scopedToken("cross-repo read", { contents: "read" }, params.xrepo.read) : undefined;
     assert(!disposing, "tokens already disposed");

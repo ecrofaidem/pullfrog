@@ -53,14 +53,17 @@ import type { GitHubAppPermissions } from "./github.ts";
  *   does not request (see wiki/app-permissions.md).
  */
 export function mirrorRolePermissions(
-  role: AuthorPermission | undefined
+  role: AuthorPermission | undefined,
+  readOnly = false
 ): GitHubAppPermissions | null {
   switch (role) {
     case "admin":
     case "maintain":
     case "write":
     case "triage":
-      return { contents: "read", issues: "write", pull_requests: "write" };
+      return readOnly
+        ? { contents: "read", issues: "read", pull_requests: "read", checks: "read", actions: "read" }
+        : { contents: "read", issues: "write", pull_requests: "write" };
     case "read":
     case "none":
     case undefined:

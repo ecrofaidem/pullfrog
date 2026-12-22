@@ -490,6 +490,21 @@ describe("webhook ingestion", () => {
     return JSON.parse(vi.mocked(github.dispatchWorkflow).mock.calls[0][0].inputs.prompt);
   }
 
+  it("distinguishes the maintainer requesting work from the author of the issue", async () => {
+    const t = convexTest(schema, modules);
+    vi.mocked(github.collaboratorPermission).mockResolvedValueOnce("write").mockResolvedValueOnce("read");
+    const payload = comment("@custom-handle inspect this problem");
+    await dispatch(t, "issue_comment", { ...payload, issue: { number: 42, user: { login: "outsider", type: "User" } } });
+    expect(envelope().event).toMatchObject({ authorPermission: "write", threadAuthorPermission: "read" });
+  });
+
+  it("uses the PR author's permission even when a maintainer pushes to their branch", async () => {
+    const t = convexTest(schema, modules);
+    vi.mocked(github.collaboratorPermission).mockResolvedValueOnce("admin").mockResolvedValueOnce("none");
+    await dispatch(t, "pull_request", { ...pullRequest("synchronize"), sender: { login: "maintainer", type: "User" } });
+    expect(envelope().event).toMatchObject({ authorPermission: "admin", threadAuthorPermission: "none" });
+  });
+
   it("reviews a push in full when the PR has no reviewed head", async () => {
     const t = convexTest(schema, modules);
     await dispatch(t, "pull_request", pullRequest("synchronize"));

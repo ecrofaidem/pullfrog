@@ -205,6 +205,7 @@ interface BasePayloadEvent {
   comment_ids?: number[] | "all";
   /** permission level of the user who triggered this event */
   authorPermission?: AuthorPermission;
+  threadAuthorPermission?: AuthorPermission;
   /** when true, runs silently without progress comments (e.g., auto-labeling) */
   silent?: boolean;
   [key: string]: any;

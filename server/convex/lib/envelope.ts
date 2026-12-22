@@ -20,6 +20,7 @@ export interface RunEventInput {
   /** Present only for pull requests. */
   branch?: string;
   authorPermission: AuthorPermission;
+  threadAuthorPermission?: AuthorPermission;
   /** synchronize only */
   beforeSha?: string;
   /** issue_comment_created only */
@@ -34,6 +35,7 @@ export function buildRunEvent(input: RunEventInput): Record<string, unknown> {
     body: input.body,
     ...(input.branch !== undefined ? { is_pr: true, branch: input.branch } : {}),
     authorPermission: input.authorPermission,
+    ...(input.threadAuthorPermission ? { threadAuthorPermission: input.threadAuthorPermission } : {}),
   };
   if (input.trigger === "pull_request_synchronize") {
     return { ...base, before_sha: input.beforeSha ?? "" };

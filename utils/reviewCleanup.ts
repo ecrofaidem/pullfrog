@@ -99,6 +99,7 @@ async function dispatchFollowUpReReview(ctx: ToolContext, reviewedSha: string): 
     before_sha: reviewedSha,
     silent: true,
   };
+  if (ctx.payload.event.threadAuthorPermission) event.threadAuthorPermission = ctx.payload.event.threadAuthorPermission;
   if (ctx.payload.event.authorPermission) {
     event.authorPermission = ctx.payload.event.authorPermission;
   }
