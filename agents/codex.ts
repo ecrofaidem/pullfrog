@@ -16,17 +16,6 @@
  *   its own, so unlike claude this harness does NOT consume
  *   `ctx.secretDenyPaths` — the namespace overlay is the only layer here.
  *
- * Feature toggles never use `--enable` / `--disable`: an unrecognized name is a
- * HARD arg-parse error on those (measured: `Error: Unknown feature flag`) but an
- * ignored key in the config table, so a codex version that drops a flag would
- * otherwise brick every run at startup.
- *
- * The boundary itself is held by `writeCodexConfig` marking the checkout
- * `trust_level = "untrusted"`, which stops codex loading the repo's own
- * `.codex/config.toml` — a layer that OUTRANKS ours and could otherwise
- * re-enable the native shell from a file in the untrusted tree. The same
- * settings also ride as `-c` flags (`securityOverrideFlags`) as defence in
- * depth, since those outrank every layer and cost nothing.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -113,21 +102,6 @@ async function installCodexCli(): Promise<string> {
 
 // ── config ─────────────────────────────────────────────────────────────────────
 
-/**
- * `[features]` entries written on every run: every ON-BY-DEFAULT surface that
- * executes code or reaches outside the run, plus v1 subagents (v2 is set by
- * `subagentSettings`). Keys codex no longer recognizes are ignored (verified against
- * 0.147.0), so this list is safe to carry forward across CLI bumps — but
- * REVALIDATE IT ON EVERY BUMP: a NEW exec-capable feature defaulting to `true`
- * is a hole this list can't know about. `codex features list` prints the live
- * set with its stage and default.
- *
- * Only defaults-on flags belong here. `code_mode` is already off by default and
- * turning off its `code_mode_host` companion makes codex emit a loud
- * "Code Mode is unavailable… enable `features.code_mode_host`" error item into
- * the agent's own transcript, so the exec surface stays closed by leaving both
- * alone.
- */
 const CODEX_DISABLED_FEATURES = [
   // browser / desktop control — network reach and arbitrary JS
   "browser_use",
@@ -150,8 +124,6 @@ const CODEX_DISABLED_FEATURES = [
   "hooks",
   // connectors
   "apps",
-  // v1 subagents; v2 is configured by subagentSettings
-  "multi_agent",
 ] as const;
 
 /** exec surfaces gated on `payload.shell` rather than always-off. */
@@ -248,7 +220,7 @@ function subagentSettings(ctx: AgentRunContext, model: string | undefined): Suba
  * Verify with the probe in wiki/codex-agent.md on every codex bump — a layer
  * ladder is exactly the kind of thing a major version reorders.
  */
-function securityOverrideFlags(params: {
+function codexExecArgs(params: {
   ctx: AgentRunContext;
   sandboxMode: string;
   repoDir: string;
@@ -256,7 +228,7 @@ function securityOverrideFlags(params: {
   model: string | undefined;
   effortRung: string | undefined;
   speed: CodexSpeed;
-}): string[] {
+}) {
   const shellEnabled = params.ctx.payload.shell === "enabled";
   const speed = codexSpeedConfig(params.speed);
   const subagents = subagentSettings(params.ctx, params.model);
@@ -265,7 +237,7 @@ function securityOverrideFlags(params: {
     ...CODEX_SHELL_FEATURES.map((name) => `${name}=${shellEnabled}`),
     `multi_agent_v2=${subagents.multiAgentV2}`,
   ];
-  return [
+  const shared = [
     "-c",
     `approval_policy=${JSON.stringify("never")}`,
     "-c",
@@ -309,6 +281,11 @@ function securityOverrideFlags(params: {
     ...features.flatMap((entry) => ["-c", `features.${entry}`]),
     ...subagents.agents.flatMap(([key, value]) => ["-c", `agents.${key}=${value}`]),
   ];
+  const enabled = subagents.agents.length > 0;
+  return {
+    initial: [...shared, "exec", enabled ? "--subagents" : "--no-subagents"],
+    resume: [...shared, "-c", `agents.enabled=${enabled}`, "exec", "resume"],
+  };
 }
 
 const CODEX_EFFORTS: readonly string[] = Object.keys({
@@ -544,9 +521,10 @@ function writeCodexConfig(params: {
     tomlBool(CODEX_SHELL_FEATURES, shellEnabled),
     `multi_agent_v2 = ${subagents.multiAgentV2}`,
     "",
-    ...(subagents.agents.length
-      ? ["[agents]", ...subagents.agents.map(([key, value]) => `${key} = ${value}`), ""]
-      : []),
+    "[agents]",
+    `enabled = ${subagents.agents.length > 0}`,
+    ...subagents.agents.map(([key, value]) => `${key} = ${value}`),
+    "",
     "[sandbox_workspace_write]",
     "network_access = true",
     // the checkout, named explicitly rather than left to `workspace-write` to
@@ -1177,10 +1155,7 @@ export const codex = agent({
       ctx.toolState.credential = "api_key";
     }
 
-    // defence in depth behind the untrusted checkout: these outrank every config
-    // layer, so the boundary holds even if trust semantics change. see
-    // securityOverrideFlags.
-    const securityFlags = securityOverrideFlags({
+    const execArgs = codexExecArgs({
       ctx,
       speed,
       sandboxMode: codexSandboxMode(ctx.payload),
@@ -1201,7 +1176,7 @@ export const codex = agent({
     };
     const initial = subagents.settle(await runCodex({
       ...runnerArgs,
-      args: [...securityFlags, "exec", "--json", ctx.instructions.full],
+      args: [...execArgs.initial, "--json", ctx.instructions.full],
       onActivityTimeout: ctx.onActivityTimeout,
       onToolUse: ctx.onToolUse,
     }));
@@ -1219,9 +1194,7 @@ export const codex = agent({
         subagents.settle(await runCodex({
           ...runnerArgs,
           args: [
-            ...securityFlags,
-            "exec",
-            "resume",
+            ...execArgs.resume,
             "--json",
             c.previousResult.threadId ?? "",
             c.prompt,
