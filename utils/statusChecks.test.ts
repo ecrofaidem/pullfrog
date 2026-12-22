@@ -24,12 +24,20 @@ it("completes the dispatched check and posts both checks on the reviewed commit,
   r.state.approval = { wouldApprove: false, sha: "reviewed" };
   r.listForRef.mockResolvedValueOnce({ data: { check_runs: [{ app: { slug: "github-actions" } }] } });
   await r.finish();
+  expect(r.state.finalizedCheckRunId).toBe(8);
   expect(r.update).toHaveBeenCalledWith(expect.objectContaining({ check_run_id: 8, conclusion: "success" }));
   expect(r.create.mock.calls.map(([c]) => [c.name, c.head_sha, c.conclusion])).toEqual([
     ["pullfrog", "reviewed", "success"],
     ["pullfrog-approval", "reviewed", "failure"],
   ]);
   expect(r.get).not.toHaveBeenCalled();
+});
+
+it("leaves a failed check update for the server to recover", async () => {
+  const r = run();
+  r.update.mockRejectedValueOnce(new Error("network"));
+  await r.finish();
+  expect(r.state.finalizedCheckRunId).toBeUndefined();
 });
 
 it.each(["failed", "same head", "existing", "bare checkout", "other PR", "task", "lookup error"])("does not copy a check for %s", async kind => {

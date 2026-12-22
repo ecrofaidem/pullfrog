@@ -71,6 +71,7 @@ export const runContext = httpAction(async (ctx, request) => {
     owner: identity.owner,
     repo: identity.repo,
     runId: identity.runId,
+    runAttempt: identity.runAttempt,
   });
 
   const pooled = pool?.enabled ? await startCodexPool(ctx, {

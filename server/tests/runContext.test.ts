@@ -47,6 +47,25 @@ async function setup(enabled = true, expires = 7200) {
   return { t, id, raw, request };
 }
 
+describe("workflow receipts", () => {
+  it("binds a receipt to the authenticated run and attempt, including early callbacks", async () => {
+    const t = convexTest(schema, modules);
+    const token = await mintRunToken({ owner: "owner", repo: "repo", runId: "123", runAttempt: "2" });
+    const post = (id: number, runAttempt?: number) => t.fetch(`/api/workflow-run/${id}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model: "fixture", runAttempt }),
+    });
+    expect((await post(124, 2)).status).toBe(403);
+    expect((await post(123, 1)).status).toBe(403);
+    expect((await post(123, 3)).status).toBe(403);
+    expect(await t.run(ctx => ctx.db.query("runs").collect())).toEqual([]);
+    expect((await post(123)).status).toBe(200);
+    expect(await t.run(ctx => ctx.db.query("runs").unique())).toMatchObject({
+      githubRunId: 123, model: "fixture", codexAttempt: "2",
+    });
+  });
+});
+
 describe("signed pool startup handler", () => {
   it("sends the Codex speed setting only once it is saved, and refuses an unknown speed", async () => {
     const { t, request } = await setup();

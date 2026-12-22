@@ -1168,6 +1168,7 @@ export async function main(): Promise<MainResult> {
         const quota = currentCodexUsage();
         if (quota) patch.quotaEndPercent = quota.usedPercent;
       }
+      if (toolState.finalizedCheckRunId) patch.finalizedCheckRunId = toolState.finalizedCheckRunId;
       patch.succeeded = succeeded;
       await patchWorkflowRunFields(toolContext, patch);
     }

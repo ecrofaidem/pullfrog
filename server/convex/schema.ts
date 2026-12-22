@@ -197,6 +197,7 @@ export default defineSchema({
     status: runStatus,
     conclusion: v.optional(v.string()),
     checkRunId: v.optional(v.number()),
+    finalizedCheckRunId: v.optional(v.number()),
     docsOutcome: v.optional(v.union(v.literal("no_change"), v.literal("published"), v.literal("blocked"), v.literal("failed"))),
     docsPullRequestUrl: v.optional(v.string()),
     /** whole-PR size from the pull_request webhook at dispatch; absent for comment triggers */
