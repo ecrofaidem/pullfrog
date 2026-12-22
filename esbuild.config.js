@@ -79,6 +79,13 @@ await build({
 // Build ESM library entrypoints for programmatic imports
 await build({
   ...sharedConfig,
+  entryPoints: ["./codenavCli.ts"],
+  outfile: "./dist/codenav.mjs",
+  target: "node20",
+});
+
+await build({
+  ...sharedConfig,
   entryPoints: ["./index.ts"],
   outfile: "./dist/index.js",
   target: "node20",

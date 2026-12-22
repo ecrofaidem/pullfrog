@@ -62,6 +62,7 @@ import { CheckoutRepoTool, ListReposTool } from "./xrepo.ts";
 export interface ToolContext {
   agentId: AgentId;
   codexSubagents?: boolean;
+  codenav?: boolean;
   repo: RunContextData["repo"];
   payload: ResolvedPayload;
   octokit: OctokitWithPlugins;

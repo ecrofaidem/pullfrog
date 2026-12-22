@@ -13,6 +13,7 @@ import { recoverReview } from "./mcp/review.ts";
 import { startMcpHttpServer, type ToolContext } from "./mcp/server.ts";
 import { getSandboxMethod, narrowProcessPath, recordGitDir } from "./utils/sandbox.ts";
 import { computeModes } from "./modes.ts";
+import { installCodenav } from "./utils/codenav.ts";
 import { isReviewRun } from "./utils/codexSpeed.ts";
 import { reviewSubagentsForRun } from "./utils/reviewSubagents.ts";
 import { DOCS_MODE, DOCS_OUTPUT_SCHEMA, prepareDocsUpdate, finishDocsUpdate, type DocsUpdateState } from "./utils/docsUpdate.ts";
@@ -713,6 +714,7 @@ export async function main(): Promise<MainResult> {
     toolContext = {
       agentId,
       codexSubagents: reviewSubagents.max > 0 && isReviewRun(payload),
+      codenav: !isDocsUpdate && payload.shell !== "disabled" && isReviewRun(payload) && installCodenav(tmpdir),
       repo: runContext.repo,
       payload,
       octokit,
