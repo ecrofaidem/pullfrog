@@ -48,26 +48,11 @@ interface GitHubAppConfig {
 
 interface Installation {
   id: number;
-  account: {
-    login: string;
-    type: string;
-  };
-}
-
-interface Repository {
-  owner: {
-    login: string;
-  };
-  name: string;
 }
 
 interface InstallationTokenResponse {
   token: string;
   expires_at: string;
-}
-
-interface RepositoriesResponse {
-  repositories: Repository[];
 }
 
 function isOIDCAvailable(): boolean {
@@ -333,33 +318,13 @@ const githubRequest = async <T>(
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(
+    throw new TokenExchangeError(
+      response.status,
       `GitHub API request failed: ${response.status} ${response.statusText}\n${errorText}`
     );
   }
 
   return response.json() as T;
-};
-
-const checkRepositoryAccess = async (
-  token: string,
-  repoOwner: string,
-  repoName: string
-): Promise<boolean> => {
-  try {
-    const response = await githubRequest<RepositoriesResponse>("/installation/repositories", {
-      headers: { Authorization: `token ${token}` },
-    });
-
-    const ownerLower = repoOwner.toLowerCase();
-    const nameLower = repoName.toLowerCase();
-    return response.repositories.some(
-      (repo) =>
-        repo.owner.login.toLowerCase() === ownerLower && repo.name.toLowerCase() === nameLower
-    );
-  } catch {
-    return false;
-  }
 };
 
 const createInstallationToken = async (
@@ -382,30 +347,20 @@ const createInstallationToken = async (
   return response.token;
 };
 
-const findInstallationId = async (
-  jwt: string,
-  repoOwner: string,
-  repoName: string
-): Promise<number> => {
-  const installations = await githubRequest<Installation[]>("/app/installations", {
-    headers: { Authorization: `Bearer ${jwt}` },
-  });
-
-  for (const installation of installations) {
-    try {
-      const tempToken = await createInstallationToken(jwt, installation.id);
-      const hasAccess = await checkRepositoryAccess(tempToken, repoOwner, repoName);
-
-      if (hasAccess) {
-        return installation.id;
-      }
-    } catch {}
+const getRepoInstallationId = async (jwt: string, config: GitHubAppConfig): Promise<number> => {
+  try {
+    const installation = await githubRequest<Installation>(
+      `/repos/${config.repoOwner}/${config.repoName}/installation`,
+      { headers: { Authorization: `Bearer ${jwt}` } }
+    );
+    return installation.id;
+  } catch (error) {
+    if (!(error instanceof TokenExchangeError) || error.status !== 404) throw error;
+    throw new Error(
+      `No installation found with access to ${config.repoOwner}/${config.repoName}. ` +
+        "Ensure the GitHub App is installed on the target repository."
+    );
   }
-
-  throw new Error(
-    `No installation found with access to ${repoOwner}/${repoName}. ` +
-      "Ensure the GitHub App is installed on the target repository."
-  );
 };
 
 // for local development only
@@ -426,7 +381,7 @@ async function acquireTokenViaGitHubApp(opts?: AcquireTokenOptions): Promise<str
   };
 
   const jwt = generateJWT(config.appId, config.privateKey);
-  const installationId = await findInstallationId(jwt, config.repoOwner, config.repoName);
+  const installationId = await getRepoInstallationId(jwt, config);
   return await createInstallationToken(jwt, installationId, opts?.permissions);
 }
 
@@ -477,19 +432,12 @@ export function isTransientTokenError(error: unknown): boolean {
 }
 
 export async function acquireNewToken(opts?: AcquireTokenOptions): Promise<string> {
-  if (opts?.oidc || isOIDCAvailable()) {
-    return await yes.mutation({
-      run: () => acquireTokenViaOIDC(opts),
-      name: "token exchange",
-      retry: (error, attempt) =>
-        isTransientTokenError(error) ? yes.delay([1000, 2000], attempt) : -1,
-    })();
-  }
+  const viaOIDC = opts?.oidc || isOIDCAvailable();
   // running inside GitHub Actions but the OIDC env vars are absent — the
   // workflow is missing `permissions: id-token: write`. surface an
   // actionable, customer-facing message; the GitHub-App branch below is
   // local-dev only. see #739.
-  if (process.env.GITHUB_ACTIONS === "true") {
+  if (!viaOIDC && process.env.GITHUB_ACTIONS === "true") {
     throw new Error(
       "missing `permissions: id-token: write` on the Pullfrog workflow job.\n" +
         "\n" +
@@ -506,8 +454,11 @@ export async function acquireNewToken(opts?: AcquireTokenOptions): Promise<strin
         "see https://docs.pullfrog.com/headless-action#required-permissions for the full template."
     );
   }
-  // local development via GitHub App
-  return await acquireTokenViaGitHubApp(opts);
+  return await yes.mutation({
+    run: () => viaOIDC ? acquireTokenViaOIDC(opts) : acquireTokenViaGitHubApp(opts),
+    name: "token exchange",
+    retry: (error, attempt) => isTransientTokenError(error) ? yes.delay([1000, 2000], attempt) : -1,
+  })();
 }
 
 export interface RepoContext {

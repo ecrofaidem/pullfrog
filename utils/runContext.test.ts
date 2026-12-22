@@ -5,7 +5,7 @@ import * as core from "@actions/core";
 
 vi.mock("./apiFetch.ts", () => ({ apiFetch: vi.fn() }));
 vi.mock("./globals.ts", async importOriginal => ({ ...await importOriginal<typeof import("./globals.ts")>(), isGitHubActions: true }));
-vi.mock("@actions/core", () => ({ saveState: vi.fn(), setSecret: vi.fn() }));
+vi.mock("@actions/core", () => ({ saveState: vi.fn(), setSecret: vi.fn(), warning: vi.fn() }));
 
 const request = { token: "job-token", repoContext: { owner: "owner", name: "repo" }, oidcToken: "oidc", plainPrompt: false };
 const instance = "00000000-0000-4000-8000-000000000001";
@@ -131,4 +131,15 @@ it("passes access-only server credentials through the actual runner startup boun
 it("rejects refresh-chain credentials for an access-only assignment", async () => {
   vi.mocked(apiFetch).mockResolvedValue(Response.json({ ...success, codexPool: { ...assignment, version: 2 } }));
   expect(await fetchRunContext(request)).toMatchObject({ codexPoolRefused: { reason: "configuration" } });
+});
+
+it.each([
+  [403, { "x-ratelimit-remaining": "0" }, true],
+  [403, { "retry-after": "5" }, true],
+  [403, {}, undefined],
+  [429, {}, true],
+] as const)("distinguishes GitHub throttling from a denied token on %i", async (status, headers, expected) => {
+  vi.stubEnv("PULLFROG_CODEX_POOL_REQUIRED", undefined);
+  vi.mocked(apiFetch).mockResolvedValue(Response.json({}, { status, headers: new Headers(headers) }));
+  expect((await fetchRunContext(request)).secretsUnavailable).toBe(expected);
 });

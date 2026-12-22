@@ -3,7 +3,7 @@ import * as core from "@actions/core";
 import type { AuthorPermission, PushPermission, XrepoConfig } from "../external.ts";
 import { log } from "./cli.ts";
 import { onExitSignal } from "./exitHandler.ts";
-import { acquireNewToken, type OidcCredentials } from "./github.ts";
+import { acquireNewToken, type GitHubAppPermissions, type OidcCredentials } from "./github.ts";
 import { formatPermissions, mirrorRolePermissions } from "./roleMirror.ts";
 import { maskSecret } from "./secretCommands.ts";
 
@@ -141,221 +141,84 @@ export async function resolveTokens(params: ResolveTokensParams): Promise<TokenR
     };
   }
 
-  // on cross-repo runs, scope the write-tier tokens to the WRITE set;
-  // `acquireTokenViaOIDC` (action/utils/github.ts) appends the primary repo
-  // client-side before the request, so this covers primary + writable
-  // secondaries. undefined → primary only (unchanged).
-  const writeRepos = params.xrepo?.write;
-
-  // create git token based on push permission (assumed exfiltratable)
-  // disabled = read-only, restricted/enabled = write (MCP tools enforce branch restrictions)
-  // workflows permission is write-only in the API, so only requested when pushing is allowed
-  const gitPermissions =
-    params.push === "disabled"
-      ? { contents: "read" as const }
-      : { contents: "write" as const, workflows: "write" as const };
-  const gitToken = await acquireNewToken({
-    repos: writeRepos,
-    xrepoGrant: params.xrepoGrant,
-    permissions: gitPermissions,
-  });
-  maskSecret(gitToken);
-  log.info(
-    `» acquired git token (${Object.entries(gitPermissions)
-      .map((e) => e.join(":"))
-      .join(", ")})`
-  );
-
-  // MCP token scoped to only what MCP tools actually need.
-  // not exfiltratable (only accessible via MCP tools), but scoped as defense-in-depth
-  // so even a compromised tool context can't touch secrets, admin, etc.
-  const mcpPermissions = {
-    contents: "write",
-    pull_requests: "write",
-    issues: "write",
-    // write (not read) so the run can post `pullfrog` / `pullfrog-approval`
-    // commit-status check-runs for branch protection. the app already grants
-    // checks:write; this scopes the MCP token up to use it.
-    checks: "write",
-    // write (not read) so postReviewCleanup can dispatch the follow-up re-review
-    // for commits pushed while a review was in flight; read 403s it.
-    actions: "write",
-  } as const;
-  const mcpToken = await acquireNewToken({
-    repos: writeRepos,
-    xrepoGrant: params.xrepoGrant,
-    permissions: mcpPermissions,
-  });
-  maskSecret(mcpToken);
-  log.info(
-    `» acquired scoped MCP token (${Object.entries(mcpPermissions)
-      .map((e) => e.join(":"))
-      .join(", ")})`
-  );
-
-  // credential for the `gh` MCP tool, mirroring the triggering user's own role.
-  // deliberately a SEPARATE token from mcpToken: the MCP token stays
-  // broad-and-unreachable, while this one is handed to a subprocess that can
-  // print it, so its scope is the entire security boundary. passing NO `repos`
-  // does not mean unscoped: `acquireTokenViaOIDC` always appends
-  // `$GITHUB_REPOSITORY`, so the list is exactly `[this repo]` regardless of how
-  // much org-wide reach the triggerer has, and a leak cannot cross into the
-  // xrepo write set. see mirrorRolePermissions for why that stays correct.
-  const ghPermissions = mirrorRolePermissions(params.authorPermission);
-  let ghToken: string | undefined;
-  if (ghPermissions) {
-    ghToken = await acquireNewToken({ permissions: ghPermissions });
-    maskSecret(ghToken);
-    log.info(
-      `» acquired gh token mirroring ${params.authorPermission} (${formatPermissions(ghPermissions)})`
-    );
-  }
-
-  // read-tier token for cloning read-only secondaries (cross-repo only).
-  let readToken: string | undefined;
-  if (params.xrepo) {
-    readToken = await acquireNewToken({
-      repos: params.xrepo.read,
-      xrepoGrant: params.xrepoGrant,
-      permissions: { contents: "read" },
-    });
-    maskSecret(readToken);
-    log.info(`» acquired cross-repo read token (contents:read, ${params.xrepo.read.length} repos)`);
-  }
-
-  mcpTokenValue = mcpToken;
-  let currentMcpToken = mcpToken;
-  let currentGitToken = gitToken;
-  let currentReadToken = readToken;
-
-  // GitHub can invalidate an installation token before expiry (see #891).
-  // single-flight: concurrent 401s share one mint, and a caller whose token
-  // was already replaced by a parallel refresh gets the replacement without
-  // minting again. cleared on settle so a transient refresh failure doesn't
-  // poison the rest of the run (acquireNewToken retries transients itself).
-  let refreshPromise: Promise<string> | undefined;
-  refreshMcpTokenFn = (stale) => {
-    assert(mcpTokenValue, "tokens already disposed");
-    if (stale !== currentMcpToken) {
-      return Promise.resolve(currentMcpToken);
-    }
-    // keep the original scope: on xrepo runs the MCP token covers the WRITE
-    // set, and a refresh that dropped `repos` would silently re-scope it to
-    // the primary only (secondaries would start 403ing mid-run).
-    refreshPromise ??= acquireNewToken({
-      repos: writeRepos,
-      xrepoGrant: params.xrepoGrant,
-      permissions: mcpPermissions,
-      oidc: params.oidc ?? undefined,
-    })
-      .then((fresh) => {
-        maskSecret(fresh);
-        mcpTokenValue = fresh;
-        currentMcpToken = fresh;
-        log.warning("» GitHub rejected the MCP token; re-acquired a fresh scoped MCP token");
-        return fresh;
-      })
-      .finally(() => {
-        refreshPromise = undefined;
-      });
-    return refreshPromise;
+  const issued = new Set<string>();
+  let disposing: Promise<void> | undefined;
+  const dispose = () => {
+    if (disposing) return disposing;
+    mcpTokenValue = undefined;
+    refreshMcpTokenFn = undefined;
+    disposing = Promise.all([...issued].map(revokeGitHubInstallationToken))
+      .then(() => {}).finally(removeSignalHandler);
+    return disposing;
   };
-
-  // GitHub intermittently mints a git token its git-over-HTTPS edge never
-  // accepts — it 401s as "Invalid username or token" for the token's whole
-  // life, so retrying the same token never recovers. re-minting draws a fresh
-  // token instance, which is the actual cure. dispatches by which current
-  // git-scoped token `stale` matches (write gitToken or read readToken),
-  // single-flight per token, and revokes the superseded one.
-  let gitRefreshPromise: Promise<string> | undefined;
-  let readRefreshPromise: Promise<string> | undefined;
-  const refreshGitToken = (stale: string): Promise<string> => {
-    assert(mcpTokenValue, "tokens already disposed");
-    if (stale === currentGitToken) {
-      gitRefreshPromise ??= acquireNewToken({
-        repos: writeRepos,
-        xrepoGrant: params.xrepoGrant,
-        permissions: gitPermissions,
-        oidc: params.oidc ?? undefined,
-      })
-        .then((fresh) => {
-          maskSecret(fresh);
-          void revokeGitHubInstallationToken(currentGitToken);
-          currentGitToken = fresh;
-          log.warning("» GitHub rejected the git token; re-acquired a fresh git token");
-          return fresh;
-        })
-        .finally(() => {
-          gitRefreshPromise = undefined;
-        });
-      return gitRefreshPromise;
-    }
-    if (currentReadToken && stale === currentReadToken) {
-      const read = currentReadToken;
-      readRefreshPromise ??= acquireNewToken({
-        repos: params.xrepo?.read,
-        xrepoGrant: params.xrepoGrant,
-        permissions: { contents: "read" },
-        oidc: params.oidc ?? undefined,
-      })
-        .then((fresh) => {
-          maskSecret(fresh);
-          void revokeGitHubInstallationToken(read);
-          currentReadToken = fresh;
-          log.warning("» GitHub rejected the read token; re-acquired a fresh read token");
-          return fresh;
-        })
-        .finally(() => {
-          readRefreshPromise = undefined;
-        });
-      return readRefreshPromise;
-    }
-    // `stale` was already replaced by a parallel refresh — hand back the
-    // fresh token of whichever tier it belonged to.
-    return Promise.resolve(
-      stale === readToken ? (currentReadToken ?? currentGitToken) : currentGitToken
-    );
-  };
-
-  let disposingRef: PromiseWithResolvers<void> | undefined;
-
-  const dispose = async () => {
-    if (disposingRef) {
-      // this can happen if the signal arrives when disposing tokens
-      // we make sure to wait for the current dispose to complete
-      return disposingRef.promise;
-    }
-    disposingRef = Promise.withResolvers();
-    try {
-      mcpTokenValue = undefined;
-      refreshMcpTokenFn = undefined;
-      // revoke all minted tokens (a refresh may have replaced any of them)
-      await Promise.all([
-        revokeGitHubInstallationToken(currentGitToken),
-        revokeGitHubInstallationToken(currentMcpToken),
-        ...(currentReadToken ? [revokeGitHubInstallationToken(currentReadToken)] : []),
-        // revoking this one is what bounds a `gh` leak to the run's lifetime
-        ...(ghToken ? [revokeGitHubInstallationToken(ghToken)] : []),
-      ]);
-    } finally {
-      removeSignalHandler();
-      disposingRef.resolve();
-      disposingRef = undefined;
-    }
-  };
-
   const removeSignalHandler = onExitSignal(dispose);
 
-  return {
-    get gitToken() {
-      return currentGitToken;
-    },
-    mcpToken,
-    readToken,
-    ghToken,
-    refreshGitToken,
-    [Symbol.asyncDispose]: dispose,
+  const scopedToken = async (label: string, permissions: GitHubAppPermissions, repos?: string[]) => {
+    const history = new Set<string>();
+    let current: string;
+    let inflight: Promise<string> | undefined;
+    const mint = async () => {
+      assert(!disposing, "tokens already disposed");
+      const fresh = await acquireNewToken({
+        permissions, repos, xrepoGrant: repos ? params.xrepoGrant : undefined,
+        oidc: history.size ? params.oidc ?? undefined : undefined,
+      });
+      maskSecret(fresh);
+      if (disposing) {
+        await revokeGitHubInstallationToken(fresh);
+        throw new Error("tokens disposed during refresh");
+      }
+      issued.add(fresh);
+      history.add(fresh);
+      if (current && current !== fresh) {
+        const previous = current;
+        void revokeGitHubInstallationToken(previous).then(() => issued.delete(previous));
+      }
+      current = fresh;
+      if (label === "MCP") mcpTokenValue = fresh;
+      log.info(`» acquired ${label} token (${formatPermissions(permissions)})`);
+      return fresh;
+    };
+    await mint();
+    return {
+      get value() { return current; },
+      owns: (token: string) => history.has(token),
+      refresh(stale: string) {
+        assert(!disposing, "tokens already disposed");
+        if (stale !== current) return Promise.resolve(current);
+        inflight ??= mint().finally(() => { inflight = undefined; });
+        return inflight;
+      },
+    };
   };
+  try {
+    const writeRepos = params.xrepo?.write;
+    const git = await scopedToken("git", params.push === "disabled"
+      ? { contents: "read" } : { contents: "write", workflows: "write" }, writeRepos);
+    const mcp = await scopedToken("MCP", {
+      contents: "write", pull_requests: "write", issues: "write", checks: "write", actions: "write",
+    }, writeRepos);
+    const ghPermissions = mirrorRolePermissions(params.authorPermission);
+    const gh = ghPermissions ? await scopedToken("gh", ghPermissions) : undefined;
+    const read = params.xrepo ? await scopedToken("cross-repo read", { contents: "read" }, params.xrepo.read) : undefined;
+    assert(!disposing, "tokens already disposed");
+    refreshMcpTokenFn = mcp.refresh;
+    return {
+      get gitToken() { return git.value; },
+      get mcpToken() { return mcp.value; },
+      get readToken() { return read?.value; },
+      ghToken: gh?.value,
+      refreshGitToken(stale) {
+        if (read?.owns(stale)) return read.refresh(stale);
+        if (git.owns(stale)) return git.refresh(stale);
+        throw new Error("Unrecognized git token");
+      },
+      [Symbol.asyncDispose]: dispose,
+    };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
 }
 
 /**
@@ -371,7 +234,8 @@ export async function revokeGitHubInstallationToken(token: string): Promise<void
   const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
 
   try {
-    await fetch(`${apiUrl}/installation/token`, {
+    const response = await fetch(`${apiUrl}/installation/token`, {
+      signal: AbortSignal.timeout(10_000),
       method: "DELETE",
       headers: {
         Accept: "application/vnd.github+json",
@@ -379,7 +243,7 @@ export async function revokeGitHubInstallationToken(token: string): Promise<void
         "X-GitHub-Api-Version": "2022-11-28",
       },
     });
-    log.debug("» installation token revoked");
+    if (!response.ok && response.status !== 401) log.warning(`GitHub token revocation returned ${response.status}`);
   } catch (error) {
     log.info(
       `Failed to revoke installation token: ${error instanceof Error ? error.message : String(error)}`

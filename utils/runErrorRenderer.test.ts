@@ -271,3 +271,13 @@ describe("renderRunError provider-stated refusals (#1474)", () => {
     expect(result.summary).toContain("opencode prompt failed: fetch failed");
   });
 });
+
+it.each([
+  ["The 'gpt-test' model is not supported when using Codex with a ChatGPT account.", "cannot use `gpt-test`"],
+  ["You’ve hit your usage limit. Try again tomorrow", "usage limit for this account"],
+  ["Weekly Limit Exhausted. Your limit will reset at 05:30", "usage limit for this account"],
+  ["agent run timed out ahead of the job's timeout-minutes: 60", "job reached its 60 minute budget"],
+])("explains the remedy for %s", (errorMessage, expected) => {
+  const result = renderRunError({ errorMessage, repo, agentDiagnostic: undefined, routerActive: false });
+  expect(result.comment).toContain(expected);
+});
