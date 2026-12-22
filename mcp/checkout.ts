@@ -1,3 +1,4 @@
+import { parsePatch } from "../utils/patch.ts";
 import { createHash } from "node:crypto";
 import { statSync, unlinkSync } from "node:fs";
 import { replaceFileIfChanged, writeFileIfChanged } from "../utils/stableWrite.ts";
@@ -67,46 +68,25 @@ export function formatFilesWithLineNumbers(files: PullFile[]): FormatFilesResult
       continue;
     }
 
-    // parse and format the patch with line numbers
-    const lines = file.patch.split("\n");
-    let oldLine = 0;
-    let newLine = 0;
-
-    for (const line of lines) {
-      // hunk header: @@ -OLD,COUNT +NEW,COUNT @@ optional context
-      const hunkMatch = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      if (hunkMatch) {
-        oldLine = parseInt(hunkMatch[1], 10);
-        newLine = parseInt(hunkMatch[2], 10);
-        output.push(line); // pass through unchanged
-        currentLine++;
-        continue;
-      }
-
-      // code lines within hunks
-      const changeType = line[0] || " ";
-      const code = line.slice(1);
-
-      if (changeType === "-") {
-        // removed line: show old line number, no new line number
-        output.push(`| ${padNum(oldLine)} |      | - | ${code}`);
-        oldLine++;
-      } else if (changeType === "+") {
-        // added line: no old line number, show new line number
-        output.push(`|      | ${padNum(newLine)} | + | ${code}`);
-        newLine++;
-      } else if (changeType === " " || changeType === "\\") {
-        // context line or "\ No newline at end of file"
-        if (changeType === "\\") {
-          output.push(line); // pass through as-is
-        } else {
-          output.push(`| ${padNum(oldLine)} | ${padNum(newLine)} |   | ${code}`);
-          oldLine++;
-          newLine++;
-        }
-      } else {
-        // unknown line type, pass through
-        output.push(line);
+    // number each code line; hunk headers and "\ No newline at end of file" pass through as-is
+    for (const line of parsePatch(file.patch)) {
+      const code = line.text.slice(1);
+      switch (line.kind) {
+        case "removed":
+          output.push(`| ${padNum(line.oldLine)} |      | - | ${code}`);
+          break;
+        case "added":
+          output.push(`|      | ${padNum(line.newLine)} | + | ${code}`);
+          break;
+        case "context":
+          output.push(`| ${padNum(line.oldLine)} | ${padNum(line.newLine)} |   | ${code}`);
+          break;
+        case "hunk":
+        case "meta":
+          output.push(line.text);
+          break;
+        default:
+          line satisfies never;
       }
       currentLine++;
     }

@@ -1,3 +1,4 @@
+import { parsePatch } from "../utils/patch.ts";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
 import { type } from "arktype";
 import * as yes from "yes";
@@ -53,31 +54,9 @@ type PullFile = RestEndpointMethodTypes["pulls"]["listFiles"]["response"]["data"
 export function commentableLinesForFile(patch: string | undefined): CommentableLines {
   const right = new Set<number>();
   const left = new Set<number>();
-  if (!patch) return { RIGHT: right, LEFT: left };
-
-  let oldLine = 0;
-  let newLine = 0;
-  for (const line of patch.split("\n")) {
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (hunk) {
-      oldLine = parseInt(hunk[1], 10);
-      newLine = parseInt(hunk[2], 10);
-      continue;
-    }
-    const changeType = line[0];
-    if (changeType === "+") {
-      right.add(newLine);
-      newLine++;
-    } else if (changeType === "-") {
-      left.add(oldLine);
-      oldLine++;
-    } else if (changeType === " ") {
-      right.add(newLine);
-      left.add(oldLine);
-      newLine++;
-      oldLine++;
-    }
-    // "\" (no newline marker) and anything else: skip, don't advance counters
+  for (const line of parsePatch(patch ?? "")) {
+    if (line.kind === "added" || line.kind === "context") right.add(line.newLine);
+    if (line.kind === "removed" || line.kind === "context") left.add(line.oldLine);
   }
   return { RIGHT: right, LEFT: left };
 }

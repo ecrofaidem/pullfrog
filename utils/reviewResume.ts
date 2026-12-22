@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type } from "arktype";
 import type { ToolContext } from "../mcp/server.ts";
+import { REVIEW_APPS } from "./isPullfrog.ts";
 import { parseCheckRunId, RUN_STATUS_CHECK_NAME } from "./runStatusCheck.ts";
 import { countLines, getDiffCoverageBreakdown, type DiffCoverageState } from "./diffCoverage.ts";
 import type { ReviewCoverage } from "./reviewCoverage.ts";
 
 const MARKER = "PULLFROG_REVIEW_COVERAGE_V1";
 const RECEIPT_DIGEST_PREFIX = "pullfrog-review-coverage:";
-const REVIEW_APPS = ["prfrog", "pullfrog", "pullfrogdev"];
 // Leave room for the human review and its footer within GitHub's body limit.
 const MAX_RECEIPT_CHARS = 24000;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
