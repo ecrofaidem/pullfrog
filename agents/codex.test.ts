@@ -195,20 +195,21 @@ it.each([
     toolState: {}, apiToken: "", subagentDeniedTools: [],
   } as unknown as AgentRunContext);
   const config = readFileSync(join(dir, ".codex", "config.toml"), "utf8");
-  expect(config).toContain("multi_agent = false");
+  expect(config).toContain(`[agents]\nenabled = ${enabled}`);
   const v2 = config.match(/^multi_agent_v2 = (.*)$/m)?.[1];
   const agents = ['default_subagent_model = "gpt-6.1-sol"', 'default_subagent_reasoning_effort = "medium"', "max_concurrent_threads_per_session = 16"];
   if (enabled) {
     expect(v2).toMatch(/^\{ enabled = true, max_wait_timeout_ms = 600000, default_wait_timeout_ms = 120000, expose_spawn_agent_model_overrides = false, disable_direct_message = true, subagent_developer_instructions = "You are a subagent.*Never spawn agents\..*" \}$/);
-    expect(config).toContain(["[agents]", ...agents].join("\n"));
+    expect(config).toContain(["[agents]", "enabled = true", ...agents].join("\n"));
   } else {
     expect(v2).toBe("false");
-    expect(config).not.toContain("[agents]");
   }
   const turns = mocks.spawn.mock.calls.map(([options]) => options.args as string[]);
   expect(turns).toHaveLength(2);
+  expect(turns[0]).toContain(enabled ? "--subagents" : "--no-subagents");
+  expect(turns[1]).toContain(`agents.enabled=${enabled}`);
+  expect(turns[1]).not.toContain(enabled ? "--subagents" : "--no-subagents");
   for (const args of turns) {
-    expect(args).toContain("features.multi_agent=false");
     expect(args).toContain(`features.multi_agent_v2=${v2}`);
     for (const entry of agents) expect(args.includes(`agents.${entry.replace(" = ", "=")}`)).toBe(enabled);
   }
@@ -280,7 +281,8 @@ it.each([
     for (const args of turns) for (const entry of agents) expect(args).toContain(`agents.${entry.replace(" = ", "=")}`);
   } else {
     expect(config).toMatch(/^multi_agent_v2 = false$/m);
-    expect(config).not.toContain("[agents]");
+    expect(config).toContain("[agents]\nenabled = false");
+    expect(turns[0]).toContain("--no-subagents");
     for (const args of turns) expect(args).toContain("features.multi_agent_v2=false");
   }
 });
