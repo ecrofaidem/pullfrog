@@ -100,8 +100,8 @@ async function request(event: string, payload: unknown, delivery = "fixture-deli
   });
 }
 /** a prior review row: what makes the next push a delta from `headSha`. */
-async function seedReview(t: ReturnType<typeof convexTest>, headSha: string) {
-  await t.mutation(internal.runs.recordDispatch, {
+async function seedReview(t: ReturnType<typeof convexTest>, headSha: string, pending = false) {
+  const id = await t.mutation(internal.runs.recordDispatch, {
     owner: "owner",
     repo: "repo",
     dispatchId: "seed0001",
@@ -111,6 +111,7 @@ async function seedReview(t: ReturnType<typeof convexTest>, headSha: string) {
     headSha,
     title: "prfrog: review #42 · seed0001",
   });
+  if (!pending) await t.run(ctx => ctx.db.patch(id!, { status: "completed", completedAt: Date.now(), reviewNodeId: "prior" }));
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -343,6 +344,7 @@ describe("webhook ingestion", () => {
         branch: "branch",
         issue_number: 42,
       });
+      expect(envelope.serverManagedReviews).toBe(true);
       if (action === "synchronize") expect(envelope.event.before_sha).toBe("before");
     },
   );
@@ -503,6 +505,59 @@ describe("webhook ingestion", () => {
     vi.mocked(github.collaboratorPermission).mockResolvedValueOnce("admin").mockResolvedValueOnce("none");
     await dispatch(t, "pull_request", { ...pullRequest("synchronize"), sender: { login: "maintainer", type: "User" } });
     expect(envelope().event).toMatchObject({ authorPermission: "admin", threadAuthorPermission: "none" });
+  });
+
+  it("reserves the same head once, without suppressing a later push or an explicit review", async () => {
+    const t = convexTest(schema, modules);
+    const first = pullRequest();
+    const next = pullRequest("synchronize");
+    next.pull_request.head.sha = "second";
+    await dispatch(t, "pull_request", first);
+    await dispatch(t, "pull_request", first);
+    await Promise.all([dispatch(t, "pull_request", next), dispatch(t, "pull_request", next)]);
+    expect(github.createCheckRun).toHaveBeenCalledTimes(2);
+    expect(github.dispatchWorkflow).toHaveBeenCalledTimes(2);
+    const envelopes = vi.mocked(github.dispatchWorkflow).mock.calls.map(([args]) => JSON.parse(args.inputs.prompt));
+    expect(envelopes.map(e => e.type)).toEqual(["review", "review"]);
+    expect(envelopes[1].event.before_sha).toBe("");
+    await dispatch(t, "issue_comment", comment("@custom-handle review"));
+    expect(github.dispatchWorkflow).toHaveBeenCalledTimes(3);
+    await dispatch(t, "pull_request", first);
+    const rows = await t.run(ctx => ctx.db.query("runs").collect());
+    expect(rows.map(r => [r.headSha, r.checkRunId])).toEqual([["head", 10], ["second", 10], ["head", 10], ["head", 10]]);
+  });
+
+  it("allows another delivery if dispatch failed", async () => {
+    const t = convexTest(schema, modules);
+    vi.mocked(github.dispatchWorkflow).mockRejectedValueOnce(new Error("rejected"));
+    await expect(dispatch(t, "pull_request", pullRequest())).rejects.toThrow("rejected");
+    await dispatch(t, "pull_request", pullRequest());
+    expect(github.dispatchWorkflow).toHaveBeenCalledTimes(2);
+    expect(github.finalizeCheckRun).toHaveBeenCalledOnce();
+  });
+
+  it.each(["review", "skip", "bare", "invalid"])("uses a verified checkout as the next baseline (%s)", async kind => {
+    const t = convexTest(schema, modules);
+    const repo = { owner: "owner", repo: "repo" };
+    await seedReview(t, "before");
+    await dispatch(t, "pull_request", pullRequest("synchronize"));
+    const current = await t.run(ctx => ctx.db.query("runs").order("desc").first());
+    const sha = "a".repeat(40);
+    await t.mutation(internal.runs.patchFromAction, {
+      ...repo, githubRunId: 99, fields: {
+        runAttempt: 1, reviewedCommitSha: kind === "invalid" ? "not a sha" : sha,
+        ...(kind === "review" ? { reviewNodeId: "done" } : { reviewSkipped: kind !== "bare" }),
+      },
+    });
+    const event = {
+      ...repo, githubRunId: 99, githubRunAttempt: 1, status: "in_progress" as const, dispatchId: current!.dispatchId,
+      title: current!.title, htmlUrl: "url", currentAttemptVerified: true,
+    };
+    await t.mutation(internal.runs.observeWorkflowRun, event);
+    const baseline = () => t.query(internal.runs.lastReviewedHead, { ...repo, prNumber: 42 });
+    expect(await baseline()).toBe(["review", "skip"].includes(kind) ? sha : "before");
+    await t.mutation(internal.runs.observeWorkflowRun, { ...event, githubRunAttempt: 2 });
+    expect(await baseline()).toBe("before");
   });
 
   it("reviews a push in full when the PR has no reviewed head", async () => {
@@ -901,7 +956,7 @@ describe("recovering interrupted check updates", () => {
 describe("retention and run lifecycle", () => {
   it("does not bind another repository or another workflow to a dispatch with the same title", async () => {
     const t = convexTest(schema, modules);
-    await seedReview(t, "head");
+    await seedReview(t, "head", true);
     const event = {
       owner: "owner", repo: "repo", dispatchId: "seed0001", title: "title", status: "queued" as const,
       githubRunId: 123, htmlUrl: "url", currentAttemptVerified: true,

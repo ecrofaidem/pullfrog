@@ -1,7 +1,6 @@
 import * as yes from "yes";
 import { isIssueTarget, type WriteablePayload } from "../external.ts";
 import { reportProgress } from "../mcp/comment.ts";
-import { reportReviewNodeId } from "../mcp/review.ts";
 import type { ToolContext } from "../mcp/server.ts";
 import { primaryRepoState } from "../toolState.ts";
 import { log } from "./cli.ts";
@@ -11,41 +10,16 @@ import { patchWorkflowRunFields } from "./patchWorkflowRunFields.ts";
 const RE_REVIEW_PREAMBLE =
   "Incrementally re-review the new commits on this pull request. Use the IncrementalReview mode.";
 
-/**
- * post-agent review lifecycle: runs after the agent exits (success or timeout).
- *
- * normally the agent handles new commits inline: create_pull_request_review
- * detects HEAD movement and tells the agent to pull and review the delta.
- * this dispatch is a safety net for cases where the agent couldn't handle
- * it (timeout, error, etc).
- *
- * ordering matters: reportReviewNodeId marks this run "done" FIRST so push
- * webhooks stop being suppressed by dedup. the HEAD check runs SECOND to
- * catch any pushes that were suppressed while this run was in-flight.
- */
 export async function postReviewCleanup(ctx: ToolContext): Promise<void> {
-  const review = ctx.toolState.review;
-  if (!review) {
-    // a re-review that submitted nothing has no node id to mark it "done", so the push
-    // dedup dropped every commit pushed after its checkout: flag it, then re-review them.
-    const checkoutSha = primaryRepoState(ctx.toolState).checkoutSha;
-    if (ctx.toolState.selectedMode === "IncrementalReview" && checkoutSha) {
-      await patchWorkflowRunFields(ctx, { reviewSkipped: true });
-      await bestEffort(
-        () => dispatchFollowUpReReview(ctx, checkoutSha),
-        "follow-up re-review dispatch"
-      );
-    }
-    return;
-  }
+  const { review, selectedMode, noReviewNeededSha } = ctx.toolState;
+  const primary = primaryRepoState(ctx.toolState);
+  const skipped = !review && selectedMode === "IncrementalReview" &&
+    noReviewNeededSha && noReviewNeededSha === primary.checkoutSha;
+  if (!review && !skipped) return;
   delete ctx.toolState.review;
-
-  // mark review as submitted — unlocks webhook dedup for new pushes
-
-  // dispatch follow-up if PR HEAD moved past the reviewed commit
   if (isIssueTarget(ctx.payload.event)) {
     const url = ctx.toolState.approval?.url;
-    if (url) {
+    if (review && url) {
       ctx.toolState.todoTracker?.cancel();
       await ctx.toolState.todoTracker?.settled();
       const result = await reportProgress(ctx, { body: `[View the submitted review](${url})` });
@@ -53,20 +27,16 @@ export async function postReviewCleanup(ctx: ToolContext): Promise<void> {
     }
     return;
   }
-  await bestEffort(() => reportReviewNodeId(ctx, { nodeId: review.nodeId }), "reportReviewNodeId");
-  if (review.reviewedSha) {
-    await bestEffort(
-      () => dispatchFollowUpReReview(ctx, review.reviewedSha!),
-      "follow-up re-review dispatch"
-    );
-  }
-}
-
-async function bestEffort(fn: () => Promise<unknown>, label: string): Promise<void> {
-  try {
-    await fn();
-  } catch (error) {
-    log.debug(`${label} failed: ${error}`);
+  if (primary.issueNumber && primary.issueNumber !== ctx.payload.event.issue_number) return;
+  const reviewedCommitSha = review ? review.reviewedSha : noReviewNeededSha;
+  await patchWorkflowRunFields(ctx, {
+    ...(review ? { reviewNodeId: review.nodeId } : { reviewSkipped: true }),
+    ...(reviewedCommitSha ? { reviewedCommitSha } : {}),
+  });
+  if (reviewedCommitSha && !ctx.payload.serverManagedReviews) {
+    await dispatchFollowUpReReview(ctx, reviewedCommitSha).catch(error => {
+      log.debug(`follow-up re-review dispatch failed: ${error}`);
+    });
   }
 }
 
@@ -114,14 +84,6 @@ async function dispatchFollowUpReReview(ctx: ToolContext, reviewedSha: string): 
     event,
   };
 
-  // GitHub intermittently 500s on workflow_dispatch; retry the transient blip
-  // so this best-effort safety-net re-review isn't silently dropped (the caller
-  // swallows failures via bestEffort → log.debug). 4xx fails fast. same
-  // dispatch-hardening theme as the server's dispatchWithRetry (#838/#958).
-  // unlike dispatchReservedRun this dispatch carries no reservation suffix, so
-  // the downstream duplicate-cancel can't dedup a retry that fires after GitHub
-  // queued the first run — accepted tradeoff: both re-reviews are unbilled, and
-  // a rare cosmetic duplicate beats dropping the safety-net re-review.
   await yes.mutation({
     run: () =>
       ctx.octokit.rest.actions.createWorkflowDispatch({

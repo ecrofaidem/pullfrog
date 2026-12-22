@@ -13,7 +13,6 @@ import { isTransientOctokitError } from "../utils/isTransientNetworkError.ts";
 import { isPullfrog } from "../utils/isPullfrog.ts";
 import { countOutstandingPullfrogThreads } from "../utils/outstandingThreads.ts";
 import { parsePatch } from "../utils/patch.ts";
-import { patchWorkflowRunFields } from "../utils/patchWorkflowRunFields.ts";
 import { isCodexReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
 import { appendReviewReceipt, attestReviewReceipt, createReviewReceipt } from "../utils/reviewResume.ts";
 import { deleteProgressComment } from "./comment.ts";
@@ -1101,11 +1100,4 @@ async function createAndSubmitWithFooter(ctx: ToolContext, params: ReviewParams,
     if (published) return published;
     throw err;
   }
-}
-
-export async function reportReviewNodeId(
-  ctx: ToolContext,
-  params: { nodeId: string }
-): Promise<void> {
-  await patchWorkflowRunFields(ctx, { reviewNodeId: params.nodeId });
 }

@@ -77,6 +77,7 @@ export const JsonPayload = type({
   // optional so a payload from an older server build (pre-`checkRun`) still parses
   // against a newer action across a rolling deploy.
   "checkRun?": type({ id: "string" }).or("undefined"),
+  "serverManagedReviews?": "boolean | undefined",
   "generateSummary?": "boolean | undefined",
   // optional so a payload from a pre-canary server build still parses against a
   // newer action across a rolling deploy.
@@ -398,6 +399,7 @@ export function resolvePayload(
     cwd: resolveCwd(inputs.cwd),
     progressComment: jsonPayload?.progressComment,
     checkRun: jsonPayload?.checkRun,
+    serverManagedReviews: jsonPayload?.serverManagedReviews,
     generateSummary: jsonPayload?.generateSummary,
     codexArm: jsonPayload?.codexArm,
 

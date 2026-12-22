@@ -514,6 +514,7 @@ export interface WriteablePayload {
    * it to a terminal conclusion at run end. see `action/utils/runStatusCheck.ts`.
    */
   checkRun?: { id: string } | undefined;
+  serverManagedReviews?: boolean | undefined;
   /** when true, seed the PR summary tmpfile + persist edits at run end */
   generateSummary?: boolean | undefined;
   /**
