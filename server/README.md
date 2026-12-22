@@ -91,6 +91,17 @@ resume: the next review covers everything since the last reviewed head, includin
 pushes made while the tag was present, and a PR that has never had a review gets
 a full review. `@prfrog review` in a comment reviews once regardless of the tag.
 
+The server dispatches each eligible push immediately, even during an older
+review. It reserves the latest commit before creating a check so duplicate
+deliveries cannot create two workflows or checks for that commit. The action
+reports the commit it reviewed. On a server-managed review it leaves follow-ups
+to the same signed webhook and delivery recovery paths, including the bot,
+draft, ignore and author filters. Older dispatches retain the action fallback.
+
+A review that stops after checkout supplies no baseline. A submitted review
+or an explicit completed no-change review supplies one. Each push still reads
+the whole PR. The baseline identifies the changes since the last review.
+
 ## Layout
 
 ```

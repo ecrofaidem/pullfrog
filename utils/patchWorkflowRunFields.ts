@@ -27,6 +27,7 @@ const STRING_KEYS = [
   "prNodeId",
   "issueNodeId",
   "reviewNodeId",
+  "reviewedCommitSha",
   "planCommentNodeId",
   "summarySnapshot",
   "model",

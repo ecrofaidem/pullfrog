@@ -29,6 +29,19 @@ export const recordDispatch = internalMutation({
   handler: async (ctx, args) => {
     // Atomic reservation across webhook deliveries. A failed dispatch is retried
     // through its Actions run or a manual dispatch, never by redelivering a merge.
+    if (args.prNumber && args.headSha && args.trigger.startsWith("pull_request_") &&
+        (args.kind === "review" || args.kind === "incremental_review")) {
+      const latest = await ctx.db.query("runs")
+        .withIndex("by_repo_pr", q => q.eq("owner", args.owner).eq("repo", args.repo).eq("prNumber", args.prNumber))
+        .order("desc")
+        .filter(q => q.and(
+          q.or(q.eq(q.field("kind"), "review"), q.eq(q.field("kind"), "incremental_review")),
+          q.neq(q.field("trigger"), "issue_comment_created"),
+        ))
+        .first();
+      if (latest && latest.status !== "failed" && latest.status !== "cancelled" &&
+          (latest.reviewedCommitSha ?? latest.headSha) === args.headSha) return null;
+    }
     if (args.kind === "docs_update") {
       const previous = await ctx.db.query("runs")
         .withIndex("by_repo_pr", (q) => q.eq("owner", args.owner).eq("repo", args.repo).eq("prNumber", args.prNumber))
@@ -44,6 +57,11 @@ export const recordDispatch = internalMutation({
 });
 
 /** Keeps the run's runUsage mirror equal to the run, or removes it with the run. */
+export const attachCheck = internalMutation({
+  args: { id: v.id("runs"), checkRunId: v.number() },
+  handler: async (ctx, { id, checkRunId }) => ctx.db.patch(id, { checkRunId }),
+});
+
 async function syncRunUsage(ctx: MutationCtx, id: Id<"runs">, loaded?: Doc<"runs">): Promise<void> {
   const run = loaded ?? await ctx.db.get(id);
   const existing = await ctx.db.query("runUsage").withIndex("by_run", (q) => q.eq("runId", id)).unique();
@@ -90,6 +108,7 @@ const patchableStrings = [
   "prNodeId",
   "issueNodeId",
   "reviewNodeId",
+  "reviewedCommitSha",
   "planCommentNodeId",
   "summarySnapshot",
   "codexSpeed",
@@ -244,7 +263,7 @@ async function clearAttribution(ctx: MutationCtx, id: Id<"runs">, attempt: numbe
   if (!run || Number(run.codexAttempt ?? untagged) >= attempt) return;
   const {
     _id, _creationTime, codexAccountId, codexAttempt, quotaStartPercent, quotaEndPercent, codexSpeed, codexSubagents,
-    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, ...rest
+    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, finalizedCheckRunId, reviewNodeId, reviewedCommitSha, ...rest
   } = run;
   await ctx.db.replace(_id, rest);
 }
@@ -297,6 +316,8 @@ async function applyPatch(
       const value = fields[key];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) patch[key] = value;
     }
+    if (typeof patch.reviewedCommitSha !== "string" || !/^[0-9a-f]{40}$/.test(patch.reviewedCommitSha) ||
+        (!patch.reviewNodeId && fields.reviewSkipped !== true)) delete patch.reviewedCommitSha;
     if (typeof patch.quotaEndPercent === "number" && patch.quotaEndPercent > 100) delete patch.quotaEndPercent;
     const now = Date.now();
     const found = await ctx.db
@@ -439,15 +460,6 @@ export const orphans = internalQuery({
   },
 });
 
-/**
- * the PR head the newest full or delta review was dispatched for, so a push is reviewed as the
- * delta since then even when pushes in between were ignored. Null when the PR never had a
- * review (ignored, author allowed after opening, or rows from before heads were recorded):
- * the next push gets a full review. An in-flight run counts: it covers the head it was
- * dispatched for and the delta covers what came after, which is the coverage a push
- * mid-review always had. Counting only completed runs would dispatch a second full review
- * beside the running one.
- */
 export const lastReviewedHead = internalQuery({
   args: { owner: v.string(), repo: v.string(), prNumber: v.number() },
   handler: async (ctx, args): Promise<string | null> => {
@@ -460,13 +472,15 @@ export const lastReviewedHead = internalQuery({
       .filter((q) =>
         q.and(
           q.or(q.eq(q.field("kind"), "review"), q.eq(q.field("kind"), "incremental_review")),
-          q.neq(q.field("status"), "failed"),
-          q.neq(q.field("status"), "cancelled"),
-          q.neq(q.field("headSha"), undefined)
+          q.or(
+            q.neq(q.field("reviewedCommitSha"), undefined),
+            q.and(q.eq(q.field("status"), "completed"), q.neq(q.field("reviewNodeId"), undefined),
+              q.neq(q.field("headSha"), undefined))
+          )
         )
       )
       .first();
-    return run?.headSha ?? null;
+    return run?.reviewedCommitSha ?? run?.headSha ?? null;
   },
 });
 

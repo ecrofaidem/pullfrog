@@ -165,7 +165,7 @@ async function handlePullRequest(ctx: ActionCtx, payload: Json) {
       ? await ctx.runQuery(internal.runs.lastReviewedHead, { owner: repo.owner, repo: repo.name, prNumber: number })
       : null;
   const prompt = reviewedHead
-    ? `New commits were pushed to pull request #${number}. Review the changes since the previous review.`
+    ? `Re-read all of pull request #${number}, starting with changes since the previous review. Look for missed bugs even if the latest push is trivial.`
     : `Review pull request #${number}.`;
 
   await dispatchRun(ctx, {
@@ -378,6 +378,18 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
   const kind = params.kind === "docs_update" ? "docs" : params.kind === "task" ? "task" : "review";
   const title = `${repo.handle}: ${kind} ${pr ? "" : "issue "}#${issue.number} · ${dispatchId}`;
 
+  const runId = await ctx.runMutation(internal.runs.recordDispatch, {
+    owner: repo.owner,
+    repo: repo.name,
+    dispatchId,
+    kind: params.kind,
+    trigger: params.trigger,
+    ...(pr ? { prNumber: issue.number, prTitle: issue.title, headSha: pr.headSha, ...pr.size } : {}),
+    triggerer: params.triggerer,
+    title,
+  });
+  if (!runId) return;
+
   let checkRunId: number | undefined;
   if (!params.docs && repo.statusChecks && pr?.headSha) {
     try {
@@ -395,44 +407,33 @@ async function dispatchRun(ctx: ActionCtx, params: DispatchRunParams) {
     }
   }
 
-  const event = buildRunEvent({
-    trigger: params.trigger,
-    issueNumber: issue.number,
-    title: issue.title,
-    body: issue.body,
-    ...(pr ? { branch: pr.headRef } : {}),
-    authorPermission,
-    ...(threadAuthorPermission ? { threadAuthorPermission } : {}),
-    ...(params.beforeSha !== undefined ? { beforeSha: params.beforeSha } : {}),
-    ...(params.commentId !== undefined ? { commentId: params.commentId } : {}),
-  });
-  const envelope = buildEnvelope({
-    version,
-    prompt: params.prompt,
-    triggerer: params.triggerer,
-    event,
-    timeout: repo.timeout,
-    ...(checkRunId !== undefined ? { checkRunId } : {}),
-  });
-  envelope.type = params.kind;
-  if (params.docs) {
-    Object.assign(event, { merge_sha: params.docs.mergeSha, docs_skill: params.docs.skill, title: "Documentation update", body: null });
-  }
-
-  const runId = await ctx.runMutation(internal.runs.recordDispatch, {
-    owner: repo.owner,
-    repo: repo.name,
-    dispatchId,
-    kind: params.kind,
-    trigger: params.trigger,
-    ...(pr ? { prNumber: issue.number, prTitle: issue.title, headSha: pr.headSha, ...pr.size } : {}),
-    triggerer: params.triggerer,
-    title,
-    ...(checkRunId !== undefined ? { checkRunId } : {}),
-  });
-  if (!runId) return;
-
   try {
+    if (checkRunId !== undefined) await ctx.runMutation(internal.runs.attachCheck, { id: runId, checkRunId });
+    const event = buildRunEvent({
+      trigger: params.trigger,
+      issueNumber: issue.number,
+      title: issue.title,
+      body: issue.body,
+      ...(pr ? { branch: pr.headRef } : {}),
+      authorPermission,
+      ...(threadAuthorPermission ? { threadAuthorPermission } : {}),
+      ...(params.beforeSha !== undefined ? { beforeSha: params.beforeSha } : {}),
+      ...(params.commentId !== undefined ? { commentId: params.commentId } : {}),
+    });
+    const envelope = buildEnvelope({
+      version,
+      prompt: params.prompt,
+      triggerer: params.triggerer,
+      event,
+      timeout: repo.timeout,
+      ...(checkRunId !== undefined ? { checkRunId } : {}),
+    });
+    envelope.type = params.kind;
+    if (pr && !params.docs) envelope.serverManagedReviews = true;
+    if (params.docs) {
+      Object.assign(event, { merge_sha: params.docs.mergeSha, docs_skill: params.docs.skill, title: "Documentation update", body: null });
+    }
+
     await dispatchWorkflow({
       token,
       owner: repo.owner,

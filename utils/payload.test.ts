@@ -5,10 +5,11 @@ it.each(["review", "incremental_review", "docs_update", "task", undefined])(
   "preserves dispatcher run type %s for the agent",
   (runType) => {
     const payload = resolvePayload({
-      "~pullfrog": true, version: "0.1.98", type: runType, prompt: "Handle this request",
+      "~pullfrog": true, version: "0.1.98", type: runType, prompt: "Handle this request", serverManagedReviews: true,
       event: { trigger: "issue_comment_created", is_pr: true },
     }, {} as RepoSettings);
     expect(payload.type).toBe(runType);
+    expect(payload.serverManagedReviews).toBe(true);
   },
 );
 
