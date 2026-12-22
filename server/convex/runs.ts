@@ -130,13 +130,17 @@ export const observeWorkflowRun = internalMutation({
   },
 });
 
+function sameRepo(run: Doc<"runs">, { owner, repo }: { owner: string; repo: string }) {
+  return run.owner.toLowerCase() === owner.toLowerCase() && run.repo.toLowerCase() === repo.toLowerCase();
+}
+
 async function observe(ctx: MutationCtx, args: ObjectType<typeof observeArgs>): Promise<Id<"runs"> | null> {
     const now = Date.now();
     const byRun = await ctx.db
       .query("runs")
       .withIndex("by_github_run", (q) => q.eq("githubRunId", args.githubRunId))
       .unique();
-    const byDispatch =
+    const candidate =
       (args.dispatchId
         ? await ctx.db
             .query("runs")
@@ -145,6 +149,10 @@ async function observe(ctx: MutationCtx, args: ObjectType<typeof observeArgs>): 
         : null) ?? byRun;
     // Older rows (and callbacks arriving before the first webhook) do not tell
     // us which attempt they represent. Ask the action for current GitHub state.
+    if (byRun && !sameRepo(byRun, args)) throw new Error("Workflow repository mismatch");
+    const byDispatch = candidate && sameRepo(candidate, args) &&
+      (candidate.githubRunId === undefined || candidate.githubRunId === args.githubRunId)
+      ? candidate : byRun;
     if (byDispatch && byDispatch.githubRunAttempt === undefined && !args.currentAttemptVerified) {
       return null;
     }
@@ -291,6 +299,7 @@ async function applyPatch(
       .query("runs")
       .withIndex("by_github_run", (q) => q.eq("githubRunId", args.githubRunId))
       .unique();
+    if (found && !sameRepo(found, args)) throw new Error("Workflow repository mismatch");
     let existing = found;
     // re-resolved on every report so a retried attempt is attributed to the account it ran on
     const serving = await servingAccount(ctx, args, existing?.githubRunAttempt ?? 1);

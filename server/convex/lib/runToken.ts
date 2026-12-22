@@ -10,6 +10,7 @@ export interface RunTokenClaims {
   owner: string;
   repo: string;
   runId: string;
+  runAttempt?: string;
 }
 
 function secret(): string {
@@ -28,5 +29,8 @@ export async function verifyRunToken(token: string): Promise<RunTokenClaims> {
   if (claims.sub !== "run" || typeof claims.owner !== "string" || typeof claims.repo !== "string") {
     throw new Error("not a run token");
   }
-  return { owner: claims.owner, repo: claims.repo, runId: String(claims.runId ?? "") };
+  return {
+    owner: claims.owner, repo: claims.repo, runId: String(claims.runId ?? ""),
+    ...(typeof claims.runAttempt === "string" ? { runAttempt: claims.runAttempt } : {}),
+  };
 }

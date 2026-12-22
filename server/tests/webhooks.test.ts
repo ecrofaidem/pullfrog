@@ -832,6 +832,24 @@ describe("webhook ingestion", () => {
 });
 
 describe("retention and run lifecycle", () => {
+  it("does not bind another repository or another workflow to a dispatch with the same title", async () => {
+    const t = convexTest(schema, modules);
+    await seedReview(t, "head");
+    const event = {
+      owner: "owner", repo: "repo", dispatchId: "seed0001", title: "title", status: "queued" as const,
+      githubRunId: 123, htmlUrl: "url", currentAttemptVerified: true,
+    };
+    await t.mutation(internal.runs.observeWorkflowRun, { ...event, repo: "other", githubRunId: 124 });
+    await t.mutation(internal.runs.observeWorkflowRun, event);
+    await t.mutation(internal.runs.observeWorkflowRun, { ...event, githubRunId: 125 });
+    const rows = await t.run(ctx => ctx.db.query("runs").collect());
+    expect(rows.filter(row => row.kind === "review").map(row => row.githubRunId)).toEqual([123]);
+    expect(rows.filter(row => row.kind === "manual").map(row => row.githubRunId)).toEqual([124, 125]);
+    await expect(t.mutation(internal.runs.patchFromAction, {
+      owner: "other", repo: "repo", githubRunId: 123, fields: { model: "ignored" },
+    })).rejects.toThrow("repository mismatch");
+  });
+
   it("reconciles a legacy row against GitHub before applying an older attempt", async () => {
     const t = convexTest(schema, modules);
     const id = await t.run((ctx) =>
