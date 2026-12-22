@@ -1,13 +1,17 @@
 # ecrofaidem/pullfrog
 
-Fork of [pullfrog/pullfrog](https://github.com/pullfrog/pullfrog). The action at the repo root stays as close to upstream as possible so `git merge upstream/main` stays clean; everything we add lives beside it, and the few deliberate edits to the action tree are listed below.
+This fork pairs the [Pullfrog action](https://github.com/pullfrog/pullfrog)
+with a self-hosted GitHub App. The [Convex backend](server/README.md)
+dispatches reviews, signs run credentials and manages Codex accounts.
+The [Scaleway deployment](deploy/scaleway/README.md) runs Convex and the
+TanStack Start dashboard on Node. Only webhook and action callbacks are public.
 
-- `server/` — Convex backend replacing the closed Pullfrog server (installation tokens, run-context with Codex subscription refresh, secret write-back, GitHub App webhook dispatcher). See `server/README.md`.
-- `web/` — dashboard (TanStack Start on Cloudflare).
+The production workflow uses `ecrofaidem/pullfrog@main` with
+`PULLFROG_FORCE_LOCAL_CLI: "1"` so each new run loads the fork's source.
+Other consumers can pin a commit. Set `API_URL` to the action gateway.
+Merging changes to `server/` or `web/` requires a separate deployment.
 
-Consumers pin `uses: ecrofaidem/pullfrog@<sha>` with `API_URL` pointing at the Convex deployment and `PULLFROG_FORCE_LOCAL_CLI: "1"` in the step's `env:`. Without that flag the action bootstraps the published `pullfrog` npm package and ignores this fork's source.
-
-Deliberate divergences from upstream in the action tree (expect a merge conflict here, keep ours):
+## Fork behavior to preserve
 
 - `utils/codexPool*.ts`, `utils/runContext.ts`, `main.ts`, `agents/codex.ts`,
   `utils/oauthWriteback.ts`, and the close callback in `utils/subprocess.ts` —
@@ -37,9 +41,10 @@ Deliberate divergences from upstream in the action tree (expect a merge conflict
 - `commands/auth.ts` — `pullfrog auth codex` keeps the fork's named-account and pool commands. Upstream 0.1.8x rewrote this command around its hosted subscription API (`/api/.../credentials`), which this server does not implement, so the merge keeps ours wholesale.
 - `utils/runContext.ts`, `utils/runContextData.ts`, and `main.ts` — the fork's Codex account pool (`utils/codexPool*.ts`) sits beside upstream's credential pool (`utils/credentialPool.ts`). Upstream's pool only acts when the server sends `credentialAccess`, which this server never does, so it stays inert. A pooled Codex run skips OpenCode model discovery, the proxy decision, and upstream's credential checks.
 - `mcp/readFile.ts`, `utils/reviewCoverage.ts`, and `mcp/shell.ts` — fork-only callers of `runSandboxed` pass `seal: true`; `captureOutput` keeps the fork's object result with recovery hints.
-- `models.ts` — `gpt-6-sol` and `gpt-6.1-sol` are explicit generation pins. The `gpt-sol` alias follows upstream, which resolves it to GPT-6.1 Sol since 0.1.9x.
-
-Last upstream sync: 0.1.98 (`bb65913`, 2026-10-13).
+- `models.ts` resolves `gpt-sol` to GPT-6.2 Sol and `gpt-astra` to GPT-6.3
+  Astra. Explicit generation pins keep their own model and reasoning ladder.
+  The Settings page links to the workflow if the latest reporting review
+  used `PULLFROG_MODEL`, `with.model` or `with.effort` over a saved setting.
 
 ## Codex speed
 
@@ -88,21 +93,21 @@ for availability and current rates.
 
 ## Codex reviews
 
-Native Codex Review and IncrementalReview run baseline correctness, conventions,
-documentation, and verification passes, plus applicable lenses for control,
-propagation, data, frontend state, executable procedures, and lifecycle recovery.
-Other harnesses retain their specialist dispatch flow. Repository review skills
-supply checks, but their dispatch instructions do not apply. Reviews do not edit
-the PR or wait for clarification: unavailable evidence produces an explicit
-limitation. Focused tests resolve concrete uncertainty; broader or repeated
-checks need a change, failure, or unresolved concern.
+Codex checks correctness, conventions, documentation and verification on every
+review. It evaluates seven additional areas depending on the patch. These
+include tracing who can write identifiers, which permissions they convey and
+whether they match the operation performed. If new evidence changes the plan,
+the reviewer can add a pass before verification.
+
+Reviewers with shell access can use `codenav` to trace TypeScript, Vue and
+Python references. Language tooling loads on demand. Check dynamic dispatch
+and template bindings separately. Only complete reads through `read_file`
+count toward raw patch coverage.
 
 ### Review subagents
 
-A review run enables Codex `multi_agent_v2`. Runs of any other type keep
-subagents off. The lead decides after its plan whether to delegate.
-
-Two repository settings set the limits:
+The lead decides whether to delegate after planning. Only eligible Codex PR
+reviews can delegate. Repository settings control the limits.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -116,7 +121,9 @@ The action uses the default for an unset or malformed value
 Before it builds the prompt, the action reads the PR's size from GitHub
 (`utils/reviewSubagents.ts`). A re-review counts the whole PR, because every push
 re-reads it. Below `codex.subagents.min_lines`, or when the size cannot be read,
-the review gets the single-session prompt and `multi_agent_v2 = false`.
+the action disables agents on initial and resumed turns. The dashboard uses
+the verified checkout size for a submitted review or confirmed no-change
+review and falls back to the webhook count for other runs.
 
 - **Model and speed.** Subagents run the lead's model at the configured effort
   (`agents.default_subagent_model` and `default_subagent_reasoning_effort`).
@@ -127,24 +134,29 @@ the review gets the single-session prompt and `multi_agent_v2 = false`.
   lead alone calls `checkout_pr` and `review_checkpoint`, publishes, and
   accepts each finding after tracing it. `CODEX_SUBAGENT_RULES` in
   `utils/reviewLenses.ts` holds the subagent rules.
-- **What enforces it.** Codex has no pre-tool hook that identifies a subagent,
-  so instructions keep subagents off lead-only tools. Two checks back them up.
-  While a review is in progress, `checkout_pr` refuses a different PR and a
-  new head of the same PR. A repeat checkout of the reviewed revision keeps
-  the diff artifacts byte-identical, so their read coverage survives.
+- **Enforcement.** Each run authenticates its local MCP sessions. For
+  delegated Codex reviews, the server checks thread metadata before allowing
+  a tool marked as mutating. Missing metadata and child calls cannot publish,
+  change the checkout or record passes. Read-only shell use and the instruction
+  against nested delegation still rely on the reviewer following its prompt.
+- **Timing.** The lead gets the last fifth of the remaining review time, up to
+  five minutes, to finish coverage and submit. New specialist tool calls stop
+  during this window. A separate Claude reviewer has 20 minutes from its
+  first tool call. Background reviewers do not consume Claude's stop retries.
 - **Pushes during review.** The lead publishes against the commit it reviewed
   and keeps its checkout pinned through completion. If the PR head advances,
   the review names both revisions and an approving verdict becomes a comment,
-  so it cannot approve the newer commit. Run cleanup dispatches a follow-up for
-  eligible open PRs.
+  so it cannot approve the newer commit. The server dispatches each eligible
+  push, applies the same filters during recovery and deduplicates by head.
+  Older dispatches keep the action's follow-up path.
 - **Waiting.** `codex exec` ends when the lead's turn ends, and any subagent
   still working is lost. The lead waits with `wait_agent` until `list_agents`
   shows none running. Each wait returns within 10 minutes and reports its
   start and end on the exec stream, so waiting never trips the activity
   watchdog. The learnings reflection turn never spawns.
-- **Accounting.** The exec stream reports only the lead's thread. Each subagent
-  writes its own rollout under `$CODEX_HOME/sessions`, and the harness reads
-  those rollouts, parsing only the lines added since the last read. The footer lists each subagent with its time and status and
+- **Accounting.** The exec stream reports delegation events. Each subagent
+  writes a rollout under `$CODEX_HOME/sessions`. The harness reads new lines
+  from those rollouts. The footer lists each subagent with its time and status and
   adds its tokens to the run's. It shows the weekly limit from the session's
   newest report. The harness logs a warning for each subagent still working
   when the process exits.
@@ -258,8 +270,30 @@ pnpm exec vitest run test/repoConventionsFixture.test.ts
 
 ## Upstream sync
 
-Integrate upstream changes with:
+The last shared commit was `bb65913` (0.1.98). On 2026-12-22 we reviewed the
+345 subsequent upstream commits through [`d595698`](https://github.com/pullfrog/pullfrog/commit/d595698612a64f86894b0a9d17cab882731d7b8a).
+The fork retains its action version for compatibility with the server envelope.
 
+| Fork PRs | Changes brought over or adapted |
+| --- | --- |
+| #46–47 | Codex, MCP authentication, protected installs and runner isolation |
+| #48–51 | Review delivery, rebased diffs, shallow fetches, token refresh, job timeouts and cleanup |
+| #52–55 | Code navigation, finding quality, check attribution and thread permissions |
+| #56–59 | Server and dashboard dependencies, check recovery, dispatch coordination and authority checks |
+| #60–64 | Model effort, alternate harnesses, delegation limits, partial feedback and bundled ripgrep |
+| #65–68 | Reviewed size, workflow overrides, Claude models and specialist deadlines |
+
+To start the next audit, compare against the reviewed tip because most ports
+have fork-specific commits.
+
+```bash
+git fetch upstream main
+git log --reverse --oneline d595698..upstream/main
 ```
-git fetch upstream && git merge upstream/main
-```
+
+Cherry-pick independent fixes with `git cherry-pick -x`. Adapt changes that
+depend on the hosted backend, credentials, review policy or publishing flow.
+Keep the full raw patch on every push, require verified delivery for approval,
+and preserve the account pool's billing and refresh guarantees. Hosted billing,
+marketing, experimental harness switches and automatic fixes remain outside
+the production review path.
