@@ -1,6 +1,7 @@
 import { type } from "arktype";
 import { primaryRepoState } from "../toolState.ts";
 import { type ReviewCoverage, currentReviewCoverage, isCodexReview, loadReviewManifest, missingReviewPasses, planReview, recordReviewPasses, verifyGuidanceSources } from "../utils/reviewCoverage.ts";
+import { REVIEW_LENSES, type ReviewLens } from "../utils/reviewLenses.ts";
 import { getDiffCoverageBreakdown } from "../utils/diffCoverage.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, tool } from "./shared.ts";
@@ -10,7 +11,7 @@ export const ReviewCheckpoint = type({
   review_id: type.string.describe("Exact reviewId returned by checkout_pr; binds this record to that diff and revision."),
   "manifest_path?": type.string.describe("Governance manifest JSON built using checkout_pr's changedFilesPath."),
   "no_manifest_reason?": type.string.describe("Where you checked for repository governance tooling, if no manifest provider exists."),
-  "lenses?": type({ id: type.enumerated("A", "B", "C", "D", "E", "F"), status: type.enumerated("selected", "not_applicable"), reason: "string" }).array(),
+  "lenses?": type({ id: type.enumerated(...Object.keys(REVIEW_LENSES) as ReviewLens[]), status: type.enumerated("selected", "not_applicable"), reason: "string" }).array(),
   "passes?": type({
     id: type.string.describe("A required pass ID returned by action=plan, including sweep:<manifest-check-id>."),
     status: type.enumerated("completed", "incomplete"),
@@ -24,13 +25,13 @@ export function ReviewCheckpointTool(ctx: ToolContext) {
   return tool({
     name: "review_checkpoint",
     mutates: true,
-    description: "Track Codex review coverage. plan imports current guidance and checks whether a complete review covered the previous head; status returns remaining passes and diff ranges; record saves evidence; incomplete declares a blocker after appropriate recovery. The public summary is separate from internal failure details. A clean review requires delivered diff pages, all planned passes and final verification.",
+    description: "Track Codex review coverage. plan imports current guidance and checks whether a complete review covered the previous head; status returns remaining passes and diff ranges; record saves evidence and adds any newly applicable lens to the plan; incomplete declares a blocker after appropriate recovery. The public summary is separate from internal failure details. A clean review requires delivered diff pages, all planned passes and final verification.",
     parameters: ReviewCheckpoint,
     execute: execute(async params => {
       if (!isCodexReview(ctx)) throw new Error("Review checkpoints apply only to Codex Review/IncrementalReview mode.");
       const coverage = await currentReviewCoverage(ctx, params.review_id);
       if (params.action === "plan") {
-        if (!params.lenses) throw new Error("plan needs decisions for lenses A–F.");
+        if (!params.lenses) throw new Error("plan needs decisions for every review lens.");
         if (params.manifest_path && params.no_manifest_reason) throw new Error("Supply a manifest or a no-provider reason, not both.");
         const manifest = params.manifest_path
           ? loadReviewManifest(params.manifest_path, primaryRepoState(ctx.toolState).dir, ctx.tmpdir, coverage.scope)
