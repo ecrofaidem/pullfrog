@@ -15,8 +15,8 @@ describe("frog facts in run stats", () => {
     expect(stats.details).toContain("may include verified prior reads");
     expect(stats.details).not.toContain("changed lines read");
   });
-  it("has at least 250 distinct, short, plain-text facts with source links", () => {
-    expect(frogFacts.length).toBeGreaterThanOrEqual(250);
+  it("has at least 550 distinct, short, plain-text facts with source links", () => {
+    expect(frogFacts.length).toBeGreaterThanOrEqual(550);
     expect(new Set(frogFacts.map(({ text }) => text)).size).toBe(frogFacts.length);
     for (const { text, source } of frogFacts) {
       expect(text.length).toBeGreaterThan(0);
