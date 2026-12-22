@@ -22,6 +22,7 @@
  * false` — that state cannot be set from a stdout-only hook.
  */
 import { createServer } from "node:http";
+import { isAuthorized } from "../utils/localAuth.ts";
 import { log } from "../utils/cli.ts";
 import { buildPostRunPrompt, buildReflectionPrompt, collectPostRunIssues } from "./postRun.ts";
 import { type AgentRunContext, hasPostRunIssues, MAX_POST_RUN_RETRIES } from "./shared.ts";
@@ -38,6 +39,10 @@ export async function startGateServer(ctx: AgentRunContext): Promise<GateServerH
 
   const server = createServer((req, res) => {
     void (async () => {
+      if (!isAuthorized(req, ctx.mcpToken)) {
+        res.writeHead(401).end();
+        return;
+      }
       if (req.method !== "GET" || req.url !== "/gates") {
         res.writeHead(404).end();
         return;

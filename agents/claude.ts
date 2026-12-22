@@ -35,6 +35,7 @@ import {
 import { AGENT_ACTIVITY_TIMEOUT_MS, getIdleMs, markActivity } from "../utils/activity.ts";
 import { preflightClaudeSubscription } from "../utils/claudeSubscription.ts";
 import { formatJsonValue, log } from "../utils/cli.ts";
+import { LOCAL_TOKEN_ENV } from "../utils/localAuth.ts";
 import { installFromNpmTarball } from "../utils/install.ts";
 import { findProviderErrorMatch } from "../utils/providerErrors.ts";
 import { resolveRunEffort } from "../utils/runEffort.ts";
@@ -145,7 +146,10 @@ function writeMcpConfig(ctx: AgentRunContext): string {
     configPath,
     JSON.stringify({
       mcpServers: {
-        [pullfrogMcpName]: { type: "http", url: ctx.mcpServerUrl },
+        [pullfrogMcpName]: {
+          type: "http", url: ctx.mcpServerUrl,
+          headers: { Authorization: `Bearer \${${LOCAL_TOKEN_ENV}}` },
+        },
       },
     })
   );
@@ -996,7 +1000,7 @@ function buildStopHookScript(): string {
     `url="\${${STOP_HOOK_GATE_URL_ENV}:-}"`,
     'if [ -z "$url" ]; then exit 0; fi',
     "cat >/dev/null",
-    'response=$(curl -fsS --max-time 30 "$url" 2>/dev/null || printf \'{"block":false}\')',
+    `response=$(printf 'header = "authorization: Bearer %s"\\n' "\${${LOCAL_TOKEN_ENV}:-}" | curl -fsS --max-time 30 --config - "$url" 2>/dev/null || printf '{"block":false}')`,
     'block=$(printf "%s" "$response" | jq -r ".block // false")',
     'if [ "$block" != "true" ]; then exit 0; fi',
     'reason=$(printf "%s" "$response" | jq -r ".reason // \\"\\"")',
@@ -1428,7 +1432,7 @@ export const claude = agent({
       label: "Pullfrog",
       cmd: cliPath,
       cwd: repoDir,
-      env: { ...env, [STOP_HOOK_GATE_URL_ENV]: gateServer.url },
+      env: { ...env, [LOCAL_TOKEN_ENV]: ctx.mcpToken, [STOP_HOOK_GATE_URL_ENV]: gateServer.url },
       todoTracker: ctx.todoTracker,
       onActivityTimeout: ctx.onActivityTimeout,
       onToolUse: ctx.onToolUse,

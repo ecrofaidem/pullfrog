@@ -6,13 +6,8 @@
  *   computer use, plugins, lifecycle hooks) are turned off in `config.toml`'s
  *   `[features]` table. shell goes through the MCP `shell` tool, which runs
  *   with a filtered, secret-free env.
- * - review runs get `multi_agent_v2` subagents (see `subagentSettings`). codex exposes
- *   no pre-tool hook carrying a subagent marker, so the mutating-MCP-tool gate
- *   the other two harnesses enforce (action/agents/subagentToolGates.ts) is
- *   replaced by instructions: spawning needs explicit authorization, which only
- *   the review prompt gives, and `CODEX_SUBAGENT_RULES` keeps subagents off
- *   checkout, checkpoint and publishing tools. `checkout_pr` refuses another
- *   PR mid-review as a backstop. v1 `multi_agent` stays off.
+ * - Review runs can delegate reads. The MCP server checks Codex thread
+ *   metadata before running any tool marked as mutating.
  * - the sandbox stays ON (`approval_policy = "never"` rather than
  *   `--dangerously-bypass-approvals-and-sandbox`), so the native `apply_patch`
  *   tool is confined to the workspace even if the agent ignores instructions.
@@ -43,6 +38,7 @@ import { getModelProvider, getProviderGatewayUrl, stripProviderPrefix } from "..
 import { recordTokens, setSubagentReader } from "../utils/runStats.ts";
 import { AGENT_ACTIVITY_TIMEOUT_MS, getIdleMs, markActivity } from "../utils/activity.ts";
 import { log } from "../utils/cli.ts";
+import { LOCAL_TOKEN_ENV } from "../utils/localAuth.ts";
 import { installCodexHome } from "../utils/codexHome.ts";
 import type { OAuthWriteback } from "../utils/codexRefreshDetect.ts";
 import type { ToolState } from "../toolState.ts";
@@ -159,7 +155,7 @@ const CODEX_DISABLED_FEATURES = [
 ] as const;
 
 /** exec surfaces gated on `payload.shell` rather than always-off. */
-const CODEX_SHELL_FEATURES = ["shell_tool", "unified_exec", "unified_exec_tty"] as const;
+const CODEX_SHELL_FEATURES = ["shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot"] as const;
 
 function tomlBool(entries: readonly string[], value: boolean): string {
   return entries.map((name) => `${name} = ${value}`).join("\n");
@@ -193,6 +189,7 @@ function subagentSettings(ctx: AgentRunContext, model: string | undefined): Suba
     "max_wait_timeout_ms = 600000",
     "default_wait_timeout_ms = 120000",
     "expose_spawn_agent_model_overrides = false",
+    "disable_direct_message = true",
     `subagent_developer_instructions = ${JSON.stringify(CODEX_SUBAGENT_RULES)}`,
   ].join(", ");
   return {
@@ -289,6 +286,8 @@ function securityOverrideFlags(params: {
     "-c",
     `mcp_servers.${pullfrogMcpName}.url=${JSON.stringify(params.mcpServerUrl)}`,
     "-c",
+    `mcp_servers.${pullfrogMcpName}.bearer_token_env_var=${JSON.stringify(LOCAL_TOKEN_ENV)}`,
+    "-c",
     `mcp_servers.${pullfrogMcpName}.${APPROVAL_MODE_KEY}=${JSON.stringify("approve")}`,
     "-c",
     `mcp_servers.${pullfrogMcpName}.required=true`,
@@ -314,7 +313,7 @@ function securityOverrideFlags(params: {
 
 /**
  * levels `model_reasoning_effort` accepts, verbatim from the pinned CLI's
- * `ModelReasoningEffort` (codex-sdk 0.170.0). rungs come from models.dev, a
+ * `ModelReasoningEffort` (codex-sdk 0.179.0). rungs come from models.dev, a
  * different source, so the two are free to drift — anything outside this set is
  * dropped rather than sent. REVALIDATE ON EVERY codex BUMP. `ultra` and
  * `persistent` are left out: neither is verified against this harness's gates.
@@ -557,6 +556,7 @@ function writeCodexConfig(params: {
     "",
     `[mcp_servers.${pullfrogMcpName}]`,
     `url = ${JSON.stringify(params.ctx.mcpServerUrl)}`,
+    `bearer_token_env_var = ${JSON.stringify(LOCAL_TOKEN_ENV)}`,
     // codex's default MCP approval mode PROMPTS for anything it can't read as
     // read-only, and a `codex exec` run has nobody to answer — the call comes
     // back "user cancelled MCP tool call" and the agent silently accomplishes
@@ -697,8 +697,13 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   let finalOutput = "";
   let threadId: string | undefined;
   let turnError: string | null = null;
+  let streamError: string | null = null;
   let lastProviderError: string | null = null;
   let stdoutBuffer = "";
+  // a reconnect announces itself on stdout, so a model at capacity keeps both idle clocks alive
+  // for the whole job (#1903). only a non-`error` event counts as progress here.
+  const reconnects = new AbortController();
+  let lastProgressAt = performance.now();
 
   // codex fires `turn.completed` once PER TURN, not once at the end, so usage
   // accumulates.
@@ -759,7 +764,19 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
           return;
         }
         thinkingTimer.markToolResult();
-        if (item.error) log.info(`» tool error: ${item.error.message}`);
+        if (item.status === "failed") {
+          const message = item.error?.message ?? item.result?.content
+            .map((block) => block.type === "text" ? block.text : "").join("");
+          log.info(`» tool error: ${message || item.tool}`);
+        }
+        return;
+      case "collab_tool_call":
+        if (phase === "completed") log.info(`» subagent ${item.tool}: ${item.status}`);
+        return;
+      case "sub_agent_activity":
+      case "tool_call":
+      case "function_call_output":
+      case "hook_prompt":
         return;
       case "file_change":
         if (phase === "completed") {
@@ -784,6 +801,10 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
   }
 
   function onEvent(event: ThreadEvent): void {
+    if (event.type !== "error") {
+      lastProgressAt = performance.now();
+      streamError = null;
+    }
     switch (event.type) {
       case "thread.started":
         threadId = event.thread_id;
@@ -808,8 +829,13 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
         log.info(`» turn failed: ${turnError}`);
         return;
       case "error":
-        turnError = event.message;
+        // codex reports its retries here too ("Reconnecting... 2/5"); a fatal one also exits 1
+        streamError = event.message;
         log.info(`» codex error: ${event.message}`);
+        const elapsed = performance.now() - lastProgressAt;
+        if (elapsed > AGENT_ACTIVITY_TIMEOUT_MS) {
+          reconnects.abort(new Error(`codex made no progress for ${Math.round(elapsed / 60_000)}m`));
+        }
         return;
       case "item.started":
         onItem(event.item, "started");
@@ -837,6 +863,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
       env: params.env,
       activityTimeout: AGENT_ACTIVITY_TIMEOUT_MS,
       onActivityTimeout: params.onActivityTimeout,
+      signal: reconnects.signal,
       onClose: () => markCodexPoolChild("stopped"),
       // stdin MUST be `ignore`: codex reads a piped stdin as an extra `<stdin>`
       // prompt block and blocks on EOF, so an inherited pipe hangs the run
@@ -909,6 +936,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
       const stderrSnapshot = recentStderr.join("\n");
       const error =
         turnError ||
+        streamError ||
         stderrSnapshot ||
         (lastProviderError && `provider error: ${lastProviderError}`) ||
         `unknown error - no output from Codex CLI (exit ${result.exitCode})`;
@@ -922,7 +950,7 @@ async function runCodex(params: RunParams): Promise<CodexRunResult> {
     const message = error instanceof Error ? error.message : String(error);
     const isActivityTimeout =
       error instanceof SpawnTimeoutError && error.code === SPAWN_ACTIVITY_TIMEOUT_CODE;
-    const diagnosis = lastProviderError
+    const diagnosis = streamError ? `codex last error: ${streamError}` : lastProviderError
       ? `likely cause: ${lastProviderError}`
       : eventCount === 0
         ? "codex produced 0 stdout events - check if the API is reachable"
@@ -1115,6 +1143,7 @@ export const codex = agent({
     const baseEnv = ctx.payload.shell === "enabled" ? process.env : filterEnv();
     const env: NodeJS.ProcessEnv = {
       ...baseEnv,
+      [LOCAL_TOKEN_ENV]: ctx.mcpToken,
       // Skills use HOME/.agents; credentials remain at the explicit CODEX_HOME.
       HOME: ctx.tmpdir,
       CODEX_HOME: codexHome,
