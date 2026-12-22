@@ -57,7 +57,8 @@ export const CODEX_SUBAGENT_RULES = `You are a subagent in a Pullfrog run. The l
 - Never create, edit or delete a file in the repository working tree, and never run a command that writes there (formatters, builds, code generators, package installs into the tree). Put scratch output under /tmp.
 - Never spawn agents.
 - When you read a diff range with read_file, follow next_cursor until complete_through_line reaches the end of the range.
-- Return plain text: each finding with its file path and NEW line number, the claim, the concrete evidence (code, inputs, trace steps) and its likely impact; then the ranges you read completely and anything you could not finish, with the reason. No praise and no summary of the PR.`;
+- For severity calibration only, use no tools. Return one sentence per numbered finding with the most likely trigger, impact and rating. Flag missing evidence instead of assuming it.
+- Otherwise return plain text: each finding with its file path and NEW line number, the claim, the concrete evidence (code, inputs, trace steps) and its likely impact; then the ranges you read completely and anything you could not finish, with the reason. No praise and no summary of the PR.`;
 
 function delegationPrompt(params: { maxSubagents: number; read: string; checkpoint: string }): string {
   const { maxSubagents, read, checkpoint } = params;
@@ -67,7 +68,9 @@ function delegationPrompt(params: { maxSubagents: number; read: string; checkpoi
 - **An independent reviewer** for a high-risk area such as a migration, auth or money path: give it the area and the diff paths, not your conclusions.
 - **Verification** of one candidate finding you cannot settle quickly.
 
-Spawn every subagent with \`fork_turns="none"\` and do not set a model or reasoning effort; the configured default applies. The message is the subagent's whole context, so make it self-contained: the absolute \`unifiedDiffPath\`, \`diffPath\` and \`changedFilesPath\`, the exact line ranges or files, the lenses or the question, the repository rules that govern those files, and what to return. Do not summarize the PR for it or share other subagents' results. Subagents never call checkout_pr, \`${checkpoint}\` or a publishing tool; you alone plan, record and publish.
+For a borderline blocking finding whose severity the repository has not specified, you may use one available slot to get an independent severity check. Batch all such candidates. Send only the PR title, numbered triggers and consequences, and the critical, must-address and minor criteria. Withhold your own verdict. Ask for severity calibration only, without tools. Treat the result as advice and resolve disagreements against the evidence yourself.
+
+Spawn every subagent with \`fork_turns="none"\` and do not set a model or reasoning effort; the configured default applies. For code inspection, make the message self-contained: the absolute \`unifiedDiffPath\`, \`diffPath\` and \`changedFilesPath\`, the exact line ranges or files, the lenses or the question, the repository rules that govern those files, and what to return. Do not summarize the PR for it or share other subagents' results. Subagents never call checkout_pr, \`${checkpoint}\` or a publishing tool; you alone plan, record and publish.
 
 After spawning, call wait_agent until list_agents shows no running subagent: the run ends when your turn ends, and unfinished subagents are lost. Trace every returned finding yourself before you accept it. Then call action=status, and read any range still listed yourself or spawn one more reader for it. Record passes yourself, citing the subagent evidence you verified. If a subagent fails or returns nothing usable, do its work yourself or respawn it once. After a resumed turn, earlier subagents are gone: check status and finish the remaining work.`;
 }

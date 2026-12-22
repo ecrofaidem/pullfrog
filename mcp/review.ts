@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
 import { type } from "arktype";
 import * as yes from "yes";
-import { formatMcpToolRef } from "../external.ts";
+import { formatMcpToolRef, isIssueTarget } from "../external.ts";
 import { type CommentableLines, primaryRepoState } from "../toolState.ts";
 import { getApiUrl } from "../utils/apiUrl.ts";
 import { buildPullfrogFooter } from "../utils/buildPullfrogFooter.ts";
@@ -835,9 +835,11 @@ export function CreatePullRequestReviewTool(ctx: ToolContext) {
         const reviewId = result.data.id;
         recordReview(ctx, result, params.commit_id, approved === true);
         log.info(`» created review ${reviewId} on pull request #${pull_number}`);
-        await deleteProgressComment(ctx).catch((err) => {
-          log.debug(`progress comment cleanup after review failed: ${err}`);
-        });
+        if (!isIssueTarget(ctx.payload.event)) {
+          await deleteProgressComment(ctx).catch((err) => {
+            log.debug(`progress comment cleanup after review failed: ${err}`);
+          });
+        }
 
         if (primary.checkoutSha && latestHeadSha && latestHeadSha !== primary.checkoutSha) {
           const fromSha = primary.checkoutSha;

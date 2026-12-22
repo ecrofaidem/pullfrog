@@ -70,7 +70,7 @@ export interface PostRunIssues {
    * `stopHook`: nudge via resume, hard-fail if still unsatisfied after
    * `MAX_POST_RUN_RETRIES`.
    */
-  unsubmittedReview?: "Review" | "IncrementalReview";
+  unsubmittedReview?: "Review" | "IncrementalReview" | "ReviewOnIssue";
 }
 
 export function hasPostRunIssues(issues: PostRunIssues): boolean {

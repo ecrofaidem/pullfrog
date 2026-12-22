@@ -1,5 +1,6 @@
 import * as yes from "yes";
-import type { WriteablePayload } from "../external.ts";
+import { isIssueTarget, type WriteablePayload } from "../external.ts";
+import { reportProgress } from "../mcp/comment.ts";
 import { reportReviewNodeId } from "../mcp/review.ts";
 import type { ToolContext } from "../mcp/server.ts";
 import { primaryRepoState } from "../toolState.ts";
@@ -40,9 +41,19 @@ export async function postReviewCleanup(ctx: ToolContext): Promise<void> {
   delete ctx.toolState.review;
 
   // mark review as submitted — unlocks webhook dedup for new pushes
-  await bestEffort(() => reportReviewNodeId(ctx, { nodeId: review.nodeId }), "reportReviewNodeId");
 
   // dispatch follow-up if PR HEAD moved past the reviewed commit
+  if (isIssueTarget(ctx.payload.event)) {
+    const url = ctx.toolState.approval?.url;
+    if (url) {
+      ctx.toolState.todoTracker?.cancel();
+      await ctx.toolState.todoTracker?.settled();
+      const result = await reportProgress(ctx, { body: `[View the submitted review](${url})` });
+      if (result.action !== "skipped") ctx.toolState.finalSummaryWritten = true;
+    }
+    return;
+  }
+  await bestEffort(() => reportReviewNodeId(ctx, { nodeId: review.nodeId }), "reportReviewNodeId");
   if (review.reviewedSha) {
     await bestEffort(
       () => dispatchFollowUpReReview(ctx, review.reviewedSha!),

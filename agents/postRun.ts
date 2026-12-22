@@ -4,7 +4,7 @@ import { LIFECYCLE_HOOK_TIMEOUT_MS } from "../lifecycle.ts";
 import { NON_COMMITTING_MODES } from "../modes.ts";
 import type { ToolState } from "../toolState.ts";
 import { log } from "../utils/cli.ts";
-import { incompleteReviewIssue } from "../utils/reviewCoverage.ts";
+import { incompleteReviewIssue, issueReview } from "../utils/reviewCoverage.ts";
 import {
   SPAWN_ACTIVITY_TIMEOUT_CODE,
   SPAWN_TIMEOUT_CODE,
@@ -49,10 +49,14 @@ import {
  */
 export function getUnsubmittedReview(
   toolState: ToolState,
-  expectsReviewOutput = toolState.hadProgressComment
-): "Review" | "IncrementalReview" | null {
+  expectsReviewOutput = toolState.hadProgressComment,
+  onIssue = false
+): NonNullable<PostRunIssues["unsubmittedReview"]> | null {
   const mode = toolState.selectedMode;
   if (!expectsReviewOutput) return null;
+  if (mode === "Review" && onIssue) {
+    return toolState.finalSummaryWritten || toolState.standaloneCommentId !== undefined ? null : "ReviewOnIssue";
+  }
   if (mode === "Review") return toolState.review ? null : "Review";
   if (mode === "IncrementalReview") {
     // a standalone comment on this target counts as the visible signal this gate
@@ -202,6 +206,9 @@ async function recoverDeliveredReview<R extends AgentResult>(ctx: AgentRunContex
   await settleReview(ctx);
   const state = ctx.toolState;
   if (state.selectedMode !== "Review" && state.selectedMode !== "IncrementalReview") return result;
+  if (issueReview(ctx) && state.finalSummaryWritten && !state.writesInFlight?.size) {
+    return { ...result, success: true, error: undefined };
+  }
   if (!state.review && !(state.selectedMode === "IncrementalReview" && state.noReviewNeededSha && state.finalSummaryWritten)) return result;
   if (state.writesInFlight?.size || await incompleteReviewIssue(state)) return result;
   log.warning(`» review already delivered before agent failure: ${result.error ?? "unknown error"}`);
@@ -213,25 +220,24 @@ export function repeatedReviewRefusal(ctx: AgentRunContext, issues: PostRunIssue
   return !!issues.unsubmittedReview && !!current && current !== previous && current.error === previous?.error;
 }
 
-function unsubmittedReviewError(ctx: AgentRunContext, mode: "Review" | "IncrementalReview", retries = 0) {
+function unsubmittedReviewError(ctx: AgentRunContext, mode: NonNullable<PostRunIssues["unsubmittedReview"]>, retries = 0) {
   const retryNote = retries ? ` after ${retries} retry ${retries === 1 ? "attempt" : "attempts"}` : "";
   const refusal = ctx.toolState.reviewRefusal;
   if (refusal) return `No review was posted. create_pull_request_review failed${retryNote} with ${refusal.error}`;
+  if (mode === "ReviewOnIssue") return "Review mode finished without posting findings on the issue via report_progress";
   const expected = mode === "Review" ? "create_pull_request_review" : "create_pull_request_review or report_progress";
   return `${mode} mode finished without calling ${expected}${retryNote}`;
 }
 
-export function buildUnsubmittedReviewPrompt(mode: "Review" | "IncrementalReview"): string {
-  // mode-aware: Review mode's contract is "always submit one review" — its
-  // mode prompt forbids `report_progress`, so the nudge here must not offer
-  // it as an exit. IncrementalReview legitimately allows a report_progress
-  // exit when there are no new issues since the last review (mode prompt
-  // step 8), so the nudge mirrors that contract.
+export function buildUnsubmittedReviewPrompt(mode: NonNullable<PostRunIssues["unsubmittedReview"]>): string {
+  if (mode === "ReviewOnIssue") {
+    return "MISSING ISSUE REVIEW. Publish the findings on this issue with `report_progress`. If asked to review a specific PR, check it out and submit the review on that PR.";
+  }
   if (mode === "Review") {
     return [
       `MISSING REVIEW OUTPUT — you selected Review mode but stopped without successfully submitting a review. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
       "",
-      "call `create_pull_request_review` now with your aggregated review (body + inline comments). pick the tier per the mode prompt — Review mode has no no-submit exit, so submit the review with the supported verdict. Approve only when mergeable with no unresolved findings. the first call may error once with a diff-coverage nudge — retry the same call to proceed.",
+      "call `create_pull_request_review` now with your aggregated review (body + inline comments). pick the tier per the mode prompt — Review mode has no no-submit exit, so submit the review with the supported verdict. Approve only when mergeable with no unresolved findings. If the tool reports unread ranges or missing passes, finish them before retrying.",
       "",
       "do NOT stop again until `create_pull_request_review` has been called successfully.",
     ].join("\n");
@@ -240,7 +246,7 @@ export function buildUnsubmittedReviewPrompt(mode: "Review" | "IncrementalReview
     `MISSING REVIEW OUTPUT — you selected IncrementalReview mode but stopped without successfully submitting a review or \`report_progress\`. the user has no visible signal that this run produced anything; the progress comment will be deleted on exit and no review will appear on the PR.`,
     "",
     "do exactly one of:",
-    "- if you have findings: call `create_pull_request_review` now with your aggregated review (body + inline comments). the first call may error once with a diff-coverage nudge — retry the same call to proceed.",
+    "- if you have findings: call `create_pull_request_review` now with your aggregated review (body + inline comments). If the tool reports unread ranges or missing passes, finish them before retrying.",
     "- if there are genuinely no actionable findings since the last review (e.g. only formatting / comment / lockfile changes): call `report_progress` with `no_review_needed: true` and a 1-2 sentence summary explaining that no review was warranted.",
     "",
     "do NOT stop again until one of those tools has been called successfully.",
@@ -272,7 +278,8 @@ export async function collectPostRunIssues(
   await settleReview(ctx);
   const issues: PostRunIssues = {};
   if (ctx.outputRequired && !ctx.toolState.output) issues.missingOutput = true;
-  const coverageIssue = await incompleteReviewIssue(ctx.toolState);
+  const onIssue = issueReview(ctx);
+  const coverageIssue = onIssue ? undefined : await incompleteReviewIssue(ctx.toolState);
   if (coverageIssue) issues.reviewCoverage = coverageIssue;
   // stop hook is disabled — production audit (May 2026) showed 8/9 configured
   // scripts are foot-guns (duplicates of prepushScript, run on non-committing
@@ -305,7 +312,7 @@ export async function collectPostRunIssues(
     const stale = await isSummaryUnchanged(summaryFilePath, summarySeed);
     if (stale) issues.summaryStale = { filePath: summaryFilePath };
   }
-  const unsubmittedMode = getUnsubmittedReview(ctx.toolState, expectsReviewOutput(ctx));
+  const unsubmittedMode = getUnsubmittedReview(ctx.toolState, expectsReviewOutput(ctx), onIssue);
   if (unsubmittedMode) issues.unsubmittedReview = unsubmittedMode;
   return issues;
 }

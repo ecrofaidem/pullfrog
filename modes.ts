@@ -1,3 +1,4 @@
+import { REVIEW_APPS } from "./utils/isPullfrog.ts";
 // changes to mode definitions should be reflected in docs/modes.mdx
 import { REVIEWER_AGENT_NAME } from "./agents/reviewer.ts";
 import { type AgentId, formatMcpToolRef, pullfrogMcpName } from "./external.ts";
@@ -11,6 +12,12 @@ export interface Mode {
   // custom user-defined modes supply this; built-in modes define it here.
   prompt?: string | undefined;
 }
+
+const REVIEW_APPROACH = `Infer the problem and intended behavior from the changed code, callers, tests and documented contracts. Treat the PR description and linked issues as context. Check whether the approach fixes the cause across sibling paths, preserves compatibility and actually resolves any issue it closes. Compare it with the simplest existing mechanism that could meet the same requirements. Challenge the premise or design only when concrete evidence would justify redirecting the change. Still report independent defects. Skip polish on code the author would replace.`;
+
+const REVIEW_SEVERITY = `**Calibrate each verified finding.** Describe the trigger, who encounters it in ordinary use, and what breaks. Check the strongest counterexample before choosing a verdict. Reserve critical for credible data loss, exposure or a broken core flow. Use must-address for concrete regressions worth blocking, including failure paths where safety or recovery is the contract. A rare but reachable case with limited impact is usually minor. Effort to fix and worst imaginable outcomes do not establish severity. Respect explicit repository severity rules. Leave the review unapproved while any actionable finding remains open.`;
+
+const CHECK_COVERAGE = `If submission reports unread ranges or missing passes, finish them before retrying. When verification is genuinely blocked, use the incomplete checkpoint if available and withhold approval.`;
 
 const BUG_REPORTING_RULE = `**Before reporting a bug**, answer three questions for yourself. What triggers it in practice? What goes wrong because of this PR? Is that consequence worth asking the author to fix? Ground the trigger in an actual caller, accepted input, reachable state, or documented dependency behavior. Check whether existing validation or recovery handles it. If a necessary condition is still a guess, omit the claim entirely, including from minor suggestions. Rare failures qualify when you can explain how they arise and why they matter. A completed review with zero findings is a successful outcome.
 
@@ -193,9 +200,9 @@ For simple, well-defined tasks, skip the plan phase and go straight to build.`,
 
 ${REVIEW_CONVENTIONS}
 
-3. **triage**: orient yourself on the PR — identify *what kind of thing this is* (domain it touches, seams it crosses, external contracts it depends on, user-facing surfaces it changes). pull as much context as you need to render a confident, well-grounded review: read related files, grep for callers of changed symbols, check tests that exercise the touched paths, fetch related GitHub state. **you are the synthesizer** — never delegate understanding to subagents.
+3. **Approach and scope.** ${REVIEW_APPROACH} Lead the review yourself. Use specialists for evidence.
 
-   only when NOT using Codex and the conventions pass finds no actionable issue, skip the deeper pass and submit a \`No new issues found.\` review per step 7 only when the diff has **no behavioral surface at all** — doc typos, whitespace/formatting, lockfile or generated-code regeneration, a mechanical rename whose only effect is import-path updates. line count is not the signal: a one-line change to auth, money, SQL, a comparison operator, a redirect, or a config default is not trivial.
+${agentId === "codex" ? "" : "   If the conventions pass finds no actionable issue, submit a `No new issues found.` review per step 7 only when the diff has **no behavioral surface at all** — doc typos, whitespace/formatting, lockfile or generated-code regeneration, a mechanical rename whose only effect is import-path updates. line count is not the signal: a one-line change to auth, money, SQL, a comparison operator, a redirect, or a config default is not trivial."}
 
 ${agentId === "codex" ? codexReviewPrompt(agentId, maxSubagents) : `4. **specialist decision**: after reading the complete diff, name the questions you still cannot answer confidently yourself, and dispatch one \`${REVIEWER_AGENT_NAME}\` specialist per question. a question qualifies only when a specialist could return evidence that **changes your disposition** on the PR — generic requests for another look, extra confidence, or polish do not. most reviews need zero or one; some need several.
 
@@ -218,7 +225,7 @@ ${agentId === "codex" ? codexReviewPrompt(agentId, maxSubagents) : `4. **special
 
 `}
 
-6. **aggregate & draft**: ${agentId === "codex" ? "after the lens passes and verification, consolidate your findings and the subagent findings you verified;" : "when specialist results land, merge findings;"} de-dup overlapping findings; trace each finding yourself before accepting it. drop praise, undocumented style preferences (explicit repository requirements remain reviewable), speculative/unverified claims, findings about pre-existing code unrelated to the PR (heuristic: if the finding's root cause lives in lines this PR added or modified, it's in scope; otherwise drop unless the PR plausibly introduced or amplified the regression), and anything not actionable. Drop suggestions for single-use abstractions, comments that restate the code, and tests that assert tautologies.
+6. **aggregate & draft**: ${agentId === "codex" ? "after completing the selected lenses and verification, consolidate the verified findings." : "when specialist results land, merge findings;"} de-dup overlapping findings; trace each finding yourself before accepting it. drop praise, undocumented style preferences (explicit repository requirements remain reviewable), speculative/unverified claims, findings about pre-existing code unrelated to the PR (heuristic: if the finding's root cause lives in lines this PR added or modified, it's in scope; otherwise drop unless the PR plausibly introduced or amplified the regression), and anything not actionable. Drop suggestions for single-use abstractions, comments that restate the code, and tests that assert tautologies.
 
 ${BUG_REPORTING_RULE}
 
@@ -226,20 +233,20 @@ ${BUG_REPORTING_RULE}
 
 7. **submit**: ALWAYS submit exactly one review via \`${t("create_pull_request_review")}\`. Do NOT call \`report_progress\` — the review is the final record and the progress comment will be cleaned up automatically.
 
-   note: the first create_pull_request_review submission may error with a one-time diff-coverage nudge listing unread TOC regions. retry the same call to proceed — optionally after reading the listed ranges. the pre-flight will not block again this session.
+   ${CHECK_COVERAGE}
 
    The review body is structured as: \`[optional alert blockquote]\` → \`[PR summary using the default format below]\`. Inline comments are passed via the \`comments\` parameter, not in the body.
 
-   The opening callout is what the author sees first — pick the one that matches what you want them to do. Five tiers, from loudest to friendliest:
+   The opening callout is what the author sees first — pick the one that matches what you want them to do. Four callouts, from loudest to friendliest:
 
    - \`[!CAUTION]\` — large red banner. Reads as "this will break something."
    - \`[!IMPORTANT]\` — large purple banner. Reads as "you need to look at this before merging."
    - \`> ℹ️ ...\` — informational blockquote. Reads as "minor suggestions, nothing blocking."
    - \`> ✅ ...\` — green friendly blockquote. Reads as "no concerns, mergeable."
 
-   Two reinforcing levers: callout intensity (above) and \`approved\` (which gates the footer Fix-button affordance — Fix renders on every non-approving review, so \`approved: true\` suppresses it). Wrapping mergeable feedback in \`[!IMPORTANT]\` trains users to click Fix on reviews that don't need fixing. Pick the tier the author's actual next action justifies.
+   ${REVIEW_SEVERITY}
 
-   - **critical issues** (blocks merge — bugs, security, data loss, broken core flows):
+   - **critical issues** (blocks merge — data loss, exposure, broken core flows):
      \`approved: false\`. Body opens with \`> [!CAUTION]\\n> This PR introduces ...\`, followed by the PR summary. Include all inline comments via \`comments\`.
    - **must-address non-critical findings** (real consequences if shipped — incorrect behavior in non-critical paths, missing validation on user input, regressions the author should fix before merge):
      \`approved: false\`. Body opens with \`> [!IMPORTANT]\\n> ...\`, followed by the PR summary. Reserve this tier for findings with concrete fallout — do NOT use \`[!IMPORTANT]\` for nits, style preferences, or "consider also" suggestions. Include all inline comments via \`comments\`.
@@ -283,17 +290,17 @@ ${REVIEW_CONVENTIONS}
 
 4. **prior feedback — read AND retire it**: fetch previous reviews via \`${t("list_pull_request_reviews")}\`, then call \`${t("get_review_comments")}\` on each prior Pullfrog review. Each thread renders as a section whose first line is a fenced tag \`comment author=<login> id=<fullDatabaseId> review=<reviewId> thread=<graphqlId>\`; section headers carry \`[RESOLVED]\` / \`[OUTDATED]\` when relevant. For every **open, Pullfrog-originated** thread, decide and act:
 
-   - **Pullfrog-originated** means the FIRST \`comment author=...\` tag in the section is \`author=pullfrog[bot]\`. The \`*\` marker on individual comments is unrelated — it flags whether a comment belongs to the queried review, not whether it is the thread root.
-   - **addressed?** read the file at the thread's anchor and judge whether the substantive concern is now resolved by the new commits. Lines being modified isn't enough: reformatting, renaming, or moving the same code elsewhere doesn't address a concern. If the comment raised multiple distinct concerns, ALL must be addressed. The \`[OUTDATED]\` tag means GitHub moved the anchor (line shift, force-push, rename) — it does NOT mean the concern was addressed; re-read the code at its new location before deciding.
+   - **Pullfrog-originated** means the first comment came from one of our apps (${REVIEW_APPS.map(app => app + "[bot]").join(", ")}). GitHub may omit the [bot] suffix. A later bot reply never makes a human thread ours.
+   - **addressed?** read the file at the thread's anchor and judge whether the substantive concern is now resolved by the new commits. Lines being modified isn't enough: reformatting, renaming, or moving the same code elsewhere doesn't address a concern. Verify every distinct concern in the thread. The \`[OUTDATED]\` tag means GitHub moved the anchor (line shift, force-push, rename) — it does NOT mean the concern was addressed; re-read the code at its new location before deciding.
    - **if addressed**: call \`${t("reply_to_review_comment")}\` with the root tag's numeric \`id=\` as \`comment_id\` (NOT the \`thread=\` value — that's a separate GraphQL ID used only by resolve) and a one-line body (e.g. \`Addressed in <short-sha>.\`), then call \`${t("resolve_review_thread")}\` with the root tag's \`thread=\` value as \`thread_id\`. Do this BEFORE drafting the new review so the GitHub thread state aligns with the new review by the time it lands.
-   - **if uncertain or partially addressed**: leave open. False-positive resolutions erode trust faster than false negatives.
+   - **If partially addressed**, re-evaluate the remaining behavior against current callers and requirements. Keep the thread open for a verified outstanding issue or genuine uncertainty. If the reported failure is fixed, retire it. A more obscure hypothetical variant is no reason to carry it forward. Do not duplicate an existing thread. Explain any concrete remaining blocker there.
    - **scope**: only retire Pullfrog-originated threads. Threads from human reviewers belong to those humans to resolve, even if the commit happened to address them.
 
    All prior threads feed step 8's dedup filter — anything already flagged and unchanged by the new commits should not be re-raised, and a concern from a resolved thread or one a human answered as intended stays settled unless the new commits changed it. The rolling PR summary snapshot is the durable record of retire activity; you don't need to surface it in the review body.
 
-5. **triage**: orient on the *incremental* changes — domain, seams, external contracts, user-facing surfaces. pull as much context as you need to render a confident review: read related files, grep for callers of changed symbols, check tests that exercise the touched paths. **you are the synthesizer.**
+5. **Approach and scope.** Review the whole PR again, starting with the new commits. ${REVIEW_APPROACH}
 
-   only when NOT using Codex and the conventions pass finds no actionable issue, skip the deeper pass and jump to step 10's non-substantive path (do NOT submit a review) only when the incremental changes have **no behavioral surface at all** — formatting, comment tweaks, import reordering, lockfile regen, a mechanical rename of import paths. line count is not the signal: a one-line change to auth, money, SQL, a comparison operator, a redirect, or a config default is not trivial.
+${agentId === "codex" ? "" : "   If the conventions pass finds no actionable issue, jump to step 10's non-substantive path (do NOT submit a review) only when the incremental changes have **no behavioral surface at all** — formatting, comment tweaks, import reordering, lockfile regen, a mechanical rename of import paths. line count is not the signal: a one-line change to auth, money, SQL, a comparison operator, a redirect, or a config default is not trivial."}
 
 ${agentId === "codex" ? codexReviewPrompt(agentId, maxSubagents) : `6. **specialist decision**: after covering the incremental and full diffs, name the questions about the new changes that you still cannot answer confidently yourself, and dispatch one \`${REVIEWER_AGENT_NAME}\` specialist per question. a question qualifies only when a specialist could return evidence that **changes your disposition** on the PR — generic requests for another look, extra confidence, or polish do not. most incremental reviews need zero or one, especially thread-reply re-reviews; some need several.
 
@@ -326,12 +333,13 @@ ${BUG_REPORTING_RULE}
 
 10. Submit — every run must end with EXACTLY ONE of \`${t("create_pull_request_review")}\` (substantive review) or \`${t("report_progress")}\` (no-review acknowledgement). do NOT call \`create_issue_comment\` for review output.
 
-   Same callout ladder as Review mode — \`[!CAUTION]\` (red, "will break") → \`[!IMPORTANT]\` (purple, "must address before merging") → \`> ℹ️ ...\` (informational, "minor suggestions only") → \`> ✅ ...\` (green friendly, "no concerns"). Same Fix-button lever: the footer renders a Fix button on every non-approving review, so \`approved: true\` suppresses it. Wrapping mergeable feedback in \`[!IMPORTANT]\` trains users to click Fix on reviews that don't need fixing — pick the tier the author's actual next action justifies.
+   ${REVIEW_SEVERITY}
 
    Follow these rules:
-   - ${agentId === "codex" ? "Finish the read ranges and passes reported by review_checkpoint before final verification. If blocked after appropriate recovery, record an incomplete checkpoint and publish the partial findings without approval." : "note: the first create_pull_request_review submission may error with a one-time diff-coverage nudge listing unread TOC regions. Read the relevant ranges and retry the submission."}
-   - IF NO NEW ISSUES, NON-SUBSTANTIVE CHANGES ONLY (trivial formatting, import reordering, comment tweaks): do NOT submit a review. Instead call \`${t("report_progress")}\` with \`no_review_needed: true\` and a 1-2 sentence note explaining no review was warranted (e.g. "No new issues. Changes since last review are formatting-only."). this leaves a visible signal that the run completed.
-   - ELSE IF NEW CRITICAL ISSUES (blocks merge — bugs, security, data loss, broken core flows): call \`${t("create_pull_request_review")}\` with \`approved: false\`, all comments, and the review body. body opens with \`> [!CAUTION]\\n> This PR introduces ...\`, followed by the PR summary using the default format below.
+   - ${CHECK_COVERAGE}
+   - If a prior finding is still actionable, summarize what remains in the existing thread. Include any new findings in the same non-approving review using the highest applicable severity below. Avoid duplicate inline comments.
+   - ELSE IF NO NEW ISSUES, NON-SUBSTANTIVE CHANGES ONLY (trivial formatting, import reordering, comment tweaks): do NOT submit a review. Instead call \`${t("report_progress")}\` with \`no_review_needed: true\` and a 1-2 sentence note explaining no review was warranted (e.g. "No new issues. Changes since last review are formatting-only."). this leaves a visible signal that the run completed.
+   - ELSE IF NEW CRITICAL ISSUES (blocks merge — data loss, exposure, broken core flows): call \`${t("create_pull_request_review")}\` with \`approved: false\`, all comments, and the review body. body opens with \`> [!CAUTION]\\n> This PR introduces ...\`, followed by the PR summary using the default format below.
    - ELSE IF NEW MUST-ADDRESS NON-CRITICAL FINDINGS (real consequences if shipped — incorrect behavior, missing validation, regressions the author should fix before merge): call \`${t("create_pull_request_review")}\` with \`approved: false\`, all comments, and the review body. body opens with \`> [!IMPORTANT]\\n> ...\`, followed by the PR summary using the default format below. Do NOT use this tier for nits, style preferences, or "consider also" suggestions.
    - ELSE IF NEW MINOR SUGGESTIONS ONLY (low-stakes findings): call \`${t("create_pull_request_review")}\` with \`approved: false\`, all comments, and the review body. body opens with \`> ℹ️ No critical issues — minor suggestions inline.\\n\\n\` (vary the wording after ℹ️ to fit the review), followed by the PR summary using the default format below.
    - ELSE IF INFORMATIONAL OBSERVATIONS (mergeable as-is, but worth surfacing — e.g. prior feedback addressed cleanly, or a noteworthy positive observation): call \`${t("create_pull_request_review")}\` with \`approved: true\`, NO inline comments, and the review body. body opens with \`> ✅ No new issues found.\\n\\n\` (or similar friendly green opener), followed by the PR summary using the default format below. If a point is concrete enough to anchor to a line, downgrade the whole review to "minor suggestions only" (\`approved: false\`) instead — the ✅ signals "no action needed", which contradicts an actionable anchor.

@@ -1,6 +1,7 @@
 import { type } from "arktype";
 import { formatMcpToolRef } from "../external.ts";
 import type { Mode } from "../modes.ts";
+import { issueReview } from "../utils/reviewCoverage.ts";
 import { apiFetch } from "../utils/apiFetch.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, tool } from "./shared.ts";
@@ -54,7 +55,13 @@ function buildOrchestratorGuidance(
   const hardcoded = overrideGuidance ?? mode.prompt ?? "";
   const lookupKey = modeInstructionParent[mode.name] ?? mode.name;
   const userInstructions = ctx.modeInstructions[lookupKey] ?? "";
-  const guidance = [hardcoded, userInstructions].filter(Boolean).join("\n\n");
+  const repoSection = lookupKey === "Review" && userInstructions.trim()
+    ? `### Repository instructions\n\nThese maintainer instructions take priority over the generic checklist for review scope and criteria. Keep all tool, coverage and publication requirements.\n\n${userInstructions}`
+    : userInstructions;
+  const issueSection = mode.name === "Review" && issueReview(ctx)
+    ? `### Review requested on an issue\n\nReview the question or proposal and publish your findings with \`${formatMcpToolRef(ctx.agentId, "report_progress")}\`. The pull request checklist below applies only if the task explicitly asks to review a specific PR. In that case check out that PR and submit the review there.`
+    : "";
+  const guidance = [issueSection, hardcoded, repoSection].filter(Boolean).join("\n\n");
   return {
     modeName: mode.name,
     description: mode.description,

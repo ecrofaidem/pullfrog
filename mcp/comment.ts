@@ -5,7 +5,7 @@ import { buildPullfrogFooter, stripExistingFooter } from "../utils/buildPullfrog
 import { log } from "../utils/cli.ts";
 import { fixDoubleEscapedString } from "../utils/fixDoubleEscapedString.ts";
 import { patchWorkflowRunFields } from "../utils/patchWorkflowRunFields.ts";
-import { isCodexReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
+import { isCodexReview, issueReview, reviewPublicationBody } from "../utils/reviewCoverage.ts";
 import {
   createLeapingProgressComment,
   deleteProgressCommentApi,
@@ -423,9 +423,8 @@ export function ReportProgressTool(ctx: ToolContext) {
       "Call this at the end of every run with a brief final summary (1-3 sentences) unless the mode guidance instructs otherwise. The current task list is automatically appended in a collapsible section — do not restate individual steps.",
     parameters: ReportProgress,
     execute: execute(async (params) => {
-      params.body = await reviewPublicationBody(ctx, params.body, ctx.payload.event.issue_number ?? primaryRepoState(ctx.toolState).issueNumber);
-      if (params.no_review_needed) {
-        ctx.toolState.noReviewNeededSha = primaryRepoState(ctx.toolState).checkoutSha;
+      if (!issueReview(ctx)) {
+        params.body = await reviewPublicationBody(ctx, params.body, ctx.payload.event.issue_number ?? primaryRepoState(ctx.toolState).issueNumber);
       }
       // a standalone comment already delivered this run's answer to its own
       // target. writing here too leaves two comments restating each other, and
@@ -477,6 +476,7 @@ export function ReportProgressTool(ctx: ToolContext) {
 
       if (!params.target_plan_comment) {
         ctx.toolState.finalSummaryWritten = true;
+        if (params.no_review_needed) ctx.toolState.noReviewNeededSha = primaryRepoState(ctx.toolState).checkoutSha;
       }
 
       return {
