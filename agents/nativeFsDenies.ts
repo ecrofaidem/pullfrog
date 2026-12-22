@@ -112,9 +112,15 @@ export const CLAUDE_HOOK_ASSET_RELPATHS: readonly string[] = [
  * the whole dir so both bundled plugins and any future one are covered. */
 export const OPENCODE_PLUGIN_DIR_RELPATH = ".config/opencode/plugin" as const;
 
+/** Agent binaries run with credentials after a resume. Keep them out of the writable project. */
+export const AGENT_BIN_DIR_RELPATH = "agent-bin";
+export const OPENCODE_BIN_DIR_RELPATH = ".cache/opencode/bin";
+
 /** every hook asset, tmpdir-relative — the read-only-bind set for the MCP
  * shell, which both agents share. dir entries bind recursively like `.git`. */
 export const HOOK_ASSET_TMPDIR_RELPATHS: readonly string[] = [
   ...CLAUDE_HOOK_ASSET_RELPATHS,
   OPENCODE_PLUGIN_DIR_RELPATH,
+  AGENT_BIN_DIR_RELPATH,
+  OPENCODE_BIN_DIR_RELPATH,
 ];

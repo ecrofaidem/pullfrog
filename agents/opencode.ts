@@ -75,6 +75,7 @@ import {
 } from "../utils/activity.ts";
 import type { AgentDiagnostic } from "../utils/agentHangReport.ts";
 import { formatJsonValue, log } from "../utils/cli.ts";
+import { NPM_BOUNDED_CONFIG } from "../utils/install.ts";
 import { installCodexAuth, installXaiAuth } from "../utils/codexHome.ts";
 import type { OAuthWriteback } from "../utils/codexRefreshDetect.ts";
 import { OAUTH_WRITEBACK_STATE } from "../utils/oauthWriteback.ts";
@@ -88,7 +89,7 @@ import type { TodoTracker } from "../utils/todoTracking.ts";
 import { getDevDependencyVersion } from "../utils/version.ts";
 import { resolveVertexOpenCodeModel } from "../utils/vertex.ts";
 import { dirtyTrackedPaths, restoreDirtiedSince } from "../utils/worktree.ts";
-import { GIT_NATIVE_READ_DENY_OPENCODE, GIT_NATIVE_WRITE_DENY_OPENCODE } from "./nativeFsDenies.ts";
+import { AGENT_BIN_DIR_RELPATH, OPENCODE_BIN_DIR_RELPATH, GIT_NATIVE_READ_DENY_OPENCODE, GIT_NATIVE_WRITE_DENY_OPENCODE } from "./nativeFsDenies.ts";
 import {
   buildOpencodeSubagentGateSource,
   PULLFROG_OPENCODE_GATE_PLUGIN_FILENAME,
@@ -1310,6 +1311,8 @@ export const opencode = agent({
         "/tmp/*": "allow",
         [opencodePluginDir]: "deny",
         [`${opencodePluginDir}/*`]: "deny",
+        [join(ctx.tmpdir, AGENT_BIN_DIR_RELPATH, "*")]: "deny",
+        [join(ctx.tmpdir, OPENCODE_BIN_DIR_RELPATH, "*")]: "deny",
       },
       read: { "*": "allow", ...GIT_NATIVE_READ_DENY_OPENCODE },
       edit: { "*": "allow", ...GIT_NATIVE_WRITE_DENY_OPENCODE },
@@ -1323,6 +1326,7 @@ export const opencode = agent({
     // also pass PWD on the spawn env so any in-server tool that re-resolves
     // cwd locally lands in repoDir.
     const env: NodeJS.ProcessEnv = {
+      ...NPM_BOUNDED_CONFIG,
       ...process.env,
       ...homeEnv,
       PWD: repoDir,
