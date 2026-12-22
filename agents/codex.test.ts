@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { codex } from "./codex.ts";
 import { log } from "../utils/cli.ts";
@@ -9,10 +9,10 @@ import { currentCodexUsage } from "../utils/codexUsage.ts";
 import { renderRunStats } from "../utils/runStats.ts";
 import type { AgentRunContext } from "./shared.ts";
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn(), codexHome: vi.fn(), usage: vi.fn(), reflection: vi.fn(), resumed: undefined as unknown }));
+const mocks = vi.hoisted(() => ({ install: vi.fn(), spawn: vi.fn(), codexHome: vi.fn(), usage: vi.fn(), reflection: vi.fn(), resumed: undefined as unknown }));
 // the weekly limit the run's login reports; most tests run with plenty left
 vi.mock("../utils/codexUsage.ts", async (original) => ({ ...await original<typeof import("../utils/codexUsage.ts")>(), primeCodexUsage: mocks.usage }));
-vi.mock("../utils/install.ts", () => ({ installFromNpmTarball: async () => "/fixture/codex" }));
+vi.mock("../utils/install.ts", () => ({ installFromNpmTarball: mocks.install }));
 vi.mock("../utils/codexHome.ts", () => ({ installCodexHome: mocks.codexHome }));
 vi.mock("../utils/codexPool.ts", () => ({ registerCodexPoolAuth: () => false, markCodexPoolChild: () => {} }));
 vi.mock("../utils/skills.ts", () => ({ installBundledSkills: () => {} }));
@@ -26,7 +26,7 @@ vi.mock("./postRun.ts", () => ({
 }));
 
 const dirs: string[] = [];
-beforeEach(() => { mocks.usage.mockResolvedValue({ plan: "pro", usedPercent: 50, windowSeconds: 604_800, resetAt: 0 }); });
+beforeEach(() => { mocks.install.mockResolvedValue("/fixture/codex"); mocks.usage.mockResolvedValue({ plan: "pro", usedPercent: 50, windowSeconds: 604_800, resetAt: 0 }); });
 afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 it.each([
@@ -377,4 +377,20 @@ it.each([
   } as unknown as AgentRunContext);
   expect(result.success).toBe(success);
   if (error) expect(result.error).toContain(error);
+});
+
+it("makes the bundled ripgrep available to review shells without an extra download", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codex-rg-"));
+  dirs.push(dir);
+  const bin = join(dir, "codex-path");
+  const path = process.env.PATH ?? "";
+  vi.stubEnv("PATH", path);
+  mocks.install.mockResolvedValue(join(dir, "bin", "codex"));
+  await codex.install();
+  expect(process.env.PATH).toBe(path);
+  mkdirSync(bin);
+  appendFileSync(join(bin, process.platform === "win32" ? "rg.exe" : "rg"), "");
+  await codex.install();
+  await codex.install();
+  expect(process.env.PATH).toBe([bin, path].join(delimiter));
 });

@@ -39,6 +39,7 @@ import { findProviderErrorMatch } from "../utils/providerErrors.ts";
 import { resolveRunEffort } from "../utils/runEffort.ts";
 import { saveSecretState } from "../utils/secretCommands.ts";
 import { filterEnv } from "../utils/secrets.ts";
+import { prependSandboxedPath } from "../utils/sandbox.ts";
 import { installBundledSkills } from "../utils/skills.ts";
 import {
   DEFAULT_MAX_RETAINED_BYTES,
@@ -92,12 +93,15 @@ async function installCodexCli(): Promise<string> {
     throw new Error(`the codex CLI ships no binary for ${process.platform}-${process.arch}`);
   }
   const binary = process.platform === "win32" ? "codex.exe" : "codex";
-  return await installFromNpmTarball({
+  const cliPath = await installFromNpmTarball({
     packageName: "@openai/codex",
     version: getDevDependencyVersion("@openai/codex"),
     executablePath: `node_modules/@openai/codex-${process.platform}-${process.arch}/vendor/${target}/bin/${binary}`,
     installDependencies: true,
   });
+  const tools = join(cliPath, "..", "..", "codex-path");
+  if (existsSync(join(tools, process.platform === "win32" ? "rg.exe" : "rg"))) prependSandboxedPath(tools);
+  return cliPath;
 }
 
 // ── config ─────────────────────────────────────────────────────────────────────
