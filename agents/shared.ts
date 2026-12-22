@@ -18,6 +18,14 @@ export const MAX_STDERR_LINES = 20;
  * or a failing stop hook before giving up.
  */
 export const MAX_POST_RUN_RETRIES = 3;
+export const SPECIALIST_BUDGET_MS = 20 * 60_000;
+export const SUBMISSION_RESERVE_MS = 5 * 60_000;
+export const SUBAGENT_TIME_UP = "Time is reserved for submitting the review. Return your findings and any unread ranges to the lead now.";
+export const DISPATCH_TIME_UP = "Time is reserved for submitting the review. Finish the remaining work yourself.";
+
+export function subagentDeadline(deadline: number, now = Date.now()) {
+  return deadline - Math.min(SUBMISSION_RESERVE_MS, (deadline - now) / 5);
+}
 
 export function getGitStatus(): string {
   try {
@@ -152,6 +160,7 @@ export interface AgentResult {
  * destructure a narrow subset.
  */
 export interface AgentRunContext {
+  subagentDeadlineAt?: number | undefined;
   recoverReview?: () => Promise<void>;
   outputRequired?: boolean;
   checkDocsBudget?: DocsBudgetCheck | undefined;

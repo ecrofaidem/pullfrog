@@ -76,6 +76,8 @@ import {
   agent,
   logTokenTable,
   MAX_STDERR_LINES,
+  SPECIALIST_BUDGET_MS,
+  SUBMISSION_RESERVE_MS,
 } from "./shared.ts";
 
 async function installClaudeCli(): Promise<string> {
@@ -401,6 +403,7 @@ type RunParams = {
   env: Record<string, string | undefined>;
   todoTracker?: TodoTracker | undefined;
   onActivityTimeout?: (() => void) | undefined;
+  onSystemEvent?: (event: ClaudeSystemEvent) => void;
   onToolUse?: ((event: { toolName: string; input: unknown }) => void) | undefined;
 };
 
@@ -502,6 +505,7 @@ export async function runClaude(params: RunParams): Promise<ClaudeRunResult> {
 
   const handlers = {
     system: (event: ClaudeSystemEvent) => {
+      params.onSystemEvent?.(event);
       // claude-agent-sdk only emits system:init for the top-level query, so
       // this binds the orchestrator label and never appears in subagent flow.
       // we still route through eventLabel so a subagent system event (if the
@@ -1429,6 +1433,7 @@ export const claude = agent({
     // Stop hook curls `gateServer.url` and turns the response into its
     // `{decision: "block", reason}` payload (or exits 0 to allow stop).
     await using gateServer = await startGateServer(ctx);
+    env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS ||= String(SPECIALIST_BUDGET_MS + SUBMISSION_RESERVE_MS);
 
     const result = await runClaude({
       label: "Pullfrog",
@@ -1437,6 +1442,7 @@ export const claude = agent({
       env: { ...env, [LOCAL_TOKEN_ENV]: ctx.mcpToken, [STOP_HOOK_GATE_URL_ENV]: gateServer.url },
       todoTracker: ctx.todoTracker,
       onActivityTimeout: ctx.onActivityTimeout,
+      onSystemEvent: gateServer.trackTask,
       onToolUse: ctx.onToolUse,
       args: [...baseArgs, "-p", ctx.instructions.full],
     });

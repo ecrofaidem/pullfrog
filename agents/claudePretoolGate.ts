@@ -1,3 +1,5 @@
+import { LOCAL_TOKEN_ENV } from "../utils/localAuth.ts";
+
 /**
  * Claude Code `PreToolUse` hook source — written into `ctx.tmpdir` at runtime
  * and registered via a tmpdir-scoped `settings.json` referenced by
@@ -68,7 +70,7 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   stdin += chunk;
 });
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   let payload;
   try {
     payload = JSON.parse(stdin);
@@ -88,30 +90,33 @@ process.stdin.on("end", () => {
   // action/package.json); re-verify createBaseHookInput if that bumps — if
   // agent_id ever stops being populated the gate fails OPEN for subagents.
   const agentId = typeof payload?.agent_id === "string" ? payload.agent_id : "";
-  if (!agentId) process.exit(0);
+  if (!agentId && toolName !== "Agent" && toolName !== "Task") process.exit(0);
   const bare = stripMcpPrefix(toolName);
-  if (!SUBAGENT_DENIED_TOOLS.has(bare)) process.exit(0);
-  process.stderr.write(
-    "subagent attempted to call denied tool '" + bare + "'. " +
-      "subagents share the orchestrator's in-process working tree and toolState; " +
-      "state-changing MCP tools (checkout_pr, push_branch, create_pull_request_review, " +
-      "report_progress, etc.) are reserved for the orchestrator. " +
-      "report findings back to the orchestrator and let it perform the mutation.\\n"
-  );
-  process.exit(2);
+  if (agentId && SUBAGENT_DENIED_TOOLS.has(bare)) {
+    process.stderr.write("Tool '" + bare + "' is reserved for the lead. Report your findings to the lead.\\n");
+    process.exit(2);
+  }
+  const gate = process.env.PULLFROG_GATE_URL;
+  if (!gate) process.exit(0);
+  const type = agentId ? payload.agent_type : payload.tool_input?.subagent_type;
+  const url = new URL("/pretool", gate);
+  url.search = new URLSearchParams({ agent: agentId, type: typeof type === "string" ? type : "" });
+  try {
+    const res = await fetch(url, {
+      headers: { authorization: "Bearer " + process.env.${LOCAL_TOKEN_ENV} },
+      signal: AbortSignal.timeout(3000),
+    });
+    const { refusal } = await res.json();
+    if (refusal) {
+      process.stderr.write(refusal + "\\n");
+      process.exit(2);
+    }
+  } catch {}
 });
 `;
 }
 
 /**
- * Settings JSON shape registered via `claude --settings <path>`. The
- * matcher `^mcp__pullfrog__` is treated as a regex by claude-code's
- * `matchesPattern` helper (anything outside `[a-zA-Z0-9_|]` triggers the
- * regex branch — verified in src/utils/hooks.ts), so this anchors at the
- * start of the tool name and fires for every Pullfrog MCP tool. We narrow
- * inside the script itself rather than declaring per-tool matchers because
- * the deny list is the source of truth.
- *
  * The hook process inherits the parent's PATH, so `node` resolves to the
  * runner's node binary; the `--settings` flag accepts either a path or a
  * literal JSON string per claude-code source `src/main.tsx` (`Path to a
@@ -143,7 +148,7 @@ export function buildClaudePretoolGateSettings(
     hooks: {
       PreToolUse: [
         {
-          matcher: "^mcp__pullfrog__",
+          matcher: "*",
           hooks: [
             {
               type: "command",
