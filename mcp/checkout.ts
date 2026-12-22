@@ -1025,6 +1025,7 @@ export function CheckoutPrTool(ctx: ToolContext) {
           : `before your review is submitted, a one-time coverage pre-flight may error listing unread TOC regions. Read relevant ranges, then retry the review submission. `) +
         `the local branch is 'localBranch' (pr-{number}), not the remote branch name. ` +
         `when pushing, omit branchName to use the current branch. do not use remoteBranch as a local branch name.` +
+        (ctx.codenav ? " For a changed TypeScript, JavaScript, Vue script or Python symbol, use `codenav callers <file>:<line> <name>` in the shell to check who is affected. Also available: def, refs and TypeScript impl. Confirm results in source. Also check templates, auto-imports and dynamic calls separately. " : "") +
         impactInstructions +
         hookWarningInstructions +
         commitLogInstructions + staleInstallNote(ctx),
