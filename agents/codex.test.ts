@@ -34,12 +34,13 @@ it.each([
   ["pull_request", "disabled", "read-only"],
   ["pull_request", "enabled", "workspace-write"],
   ["pull_request", "disabled", "read-only", "openai/gpt-6.2-sol"],
+  ["pull_request", "disabled", "read-only", "openai/gpt-6.3-astra"],
 ])("configures %s with push=%s as %s for initial and resumed turns (model %s)", async (trigger, push, sandbox, model?: string) => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   const dir = mkdtempSync(join(tmpdir(), "codex-config-test-")); dirs.push(dir);
   mocks.spawn.mockResolvedValue({ exitCode: 0 });
   const ctx = {
-    payload: { event: { trigger }, push, shell: "restricted" },
+    payload: { event: { trigger }, push, shell: "restricted", effort: model?.endsWith("astra") ? 1 : 0.5 },
     mcpToken: "fixture-local-token", tmpdir: dir, mcpServerUrl: "http://localhost:9999/mcp", instructions: { full: "Update documentation" },
     toolState: {}, apiToken: "", subagentDeniedTools: [], resolvedModel: model,
   } as unknown as AgentRunContext;
@@ -49,14 +50,21 @@ it.each([
   expect(config).toContain('approval_policy = "never"');
   expect(config).toContain('bearer_token_env_var = "PULLFROG_MCP_TOKEN"');
   expect(config).not.toContain(ctx.mcpToken);
-  if (model) expect(config).toContain('model = "gpt-6.2-sol"');
+  const effort = model?.endsWith("astra") ? "max" : "high";
+  if (model) {
+    expect(config).toContain(`model = "${model.split("/")[1]}"`);
+    expect(config).toContain(`model_reasoning_effort = "${effort}"`);
+  }
   expect(mocks.spawn).toHaveBeenCalledTimes(2);
   for (const [{ args, env }] of mocks.spawn.mock.calls) {
     expect(env.PULLFROG_MCP_TOKEN).toBe(ctx.mcpToken);
     expect(args.join(" ")).not.toContain(ctx.mcpToken);
     expect(args).toContain(`sandbox_mode="${sandbox}"`);
     expect(args).toContain("features.shell_tool=false");
-    if (model) expect(args).toContain('model="gpt-6.2-sol"');
+    if (model) {
+      expect(args).toContain(`model="${model.split("/")[1]}"`);
+      expect(args).toContain(`model_reasoning_effort="${effort}"`);
+    }
   }
   expect(ctx.payload.push).toBe(push);
   expect(mocks.reflection).toHaveBeenCalledWith(ctx.toolState, expect.stringContaining("MCP tool"));

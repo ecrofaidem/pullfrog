@@ -311,16 +311,16 @@ function securityOverrideFlags(params: {
   ];
 }
 
-/**
- * levels `model_reasoning_effort` accepts, verbatim from the pinned CLI's
- * `ModelReasoningEffort` (codex-sdk 0.179.0). rungs come from models.dev, a
- * different source, so the two are free to drift — anything outside this set is
- * dropped rather than sent. REVALIDATE ON EVERY codex BUMP. `ultra` and
- * `persistent` are left out: neither is verified against this harness's gates.
- */
-const CODEX_EFFORTS: readonly string[] = [
-  "minimal", "low", "medium", "high", "xhigh", "max",
-] satisfies readonly ModelReasoningEffort[];
+const CODEX_EFFORTS: readonly string[] = Object.keys({
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+  ultra: true,
+  persistent: true,
+} satisfies Record<ModelReasoningEffort, true>);
 
 /**
  * The bare model id to pin, or undefined to let codex pick its own default.
@@ -656,10 +656,14 @@ const CODEX_MODEL_PRICING: Record<
   string,
   { input: number; cacheRead: number; cacheWrite: number; output: number }
 > = {
+  "gpt-6.2-sol": { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
   "gpt-6.1-sol": { input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10 },
   "gpt-6-sol": { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10 },
+  "gpt-6.3-astra": { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 },
+  "gpt-6.2-astra": { input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40 },
   "gpt-6-astra": { input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50 },
   "gpt-6-luna": { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
+  "gpt-6.1-terra": { input: 1, cacheRead: 0.05, cacheWrite: 1.25, output: 5 },
   "gpt-5.6-terra": { input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 12 },
 };
 
