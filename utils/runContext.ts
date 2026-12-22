@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PushPermission, ShellPermission } from "../external.ts";
 import type { RouterTier } from "../models.ts";
+import { log } from "./cli.ts";
 import { apiFetch } from "./apiFetch.ts";
 import { codexPoolRuntimeInstance, decodeCodexPool, hasExternalCodexAuth, rememberCodexPoolAssignment } from "./codexPool.ts";
 import { parseCodexAccessAuth } from "./codexAccessAuth.ts";
@@ -289,9 +290,11 @@ export async function fetchRunContext(params: {
     }
 
     if (!response.ok) {
-      // 404 (repo not found / app not installed) and 403 (token rejected) are
-      // definitive; only 5xx leaves the secret state genuinely unknown.
-      return response.status >= 500 ? unknownSecretsRunContext : defaultRunContext;
+      const throttled = response.status === 429 || (response.status === 403 &&
+        (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after") ||
+         (typeof envelope?.message === "string" && /rate limit/i.test(envelope.message))));
+      log.warning(`» run context returned ${response.status}${throttled ? " (rate limited)" : ""}`);
+      return throttled || response.status >= 500 ? unknownSecretsRunContext : defaultRunContext;
     }
 
     const data = envelope as {
