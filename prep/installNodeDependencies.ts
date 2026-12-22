@@ -2,23 +2,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { detect } from "package-manager-detector";
 import { resolveCommand } from "package-manager-detector/commands";
+import { LOCKS } from "package-manager-detector/constants";
+import { DEPENDENCY_INSTALL_DEADLINE_MS } from "../utils/activity.ts";
 import { log } from "../utils/cli.ts";
-import { provisionPackageManager, resolvePackageManagerSpec } from "../utils/packageManager.ts";
+import {
+  isCommandAvailable,
+  provisionPackageManager,
+  resolvePackageManagerSpec,
+} from "../utils/packageManager.ts";
+import { getSandboxMethod, runSandboxedCommand } from "../utils/sandbox.ts";
 import { filterEnvForUntrustedCode } from "../utils/secrets.ts";
-import { spawn } from "../utils/subprocess.ts";
 import type { NodePackageManager, NodePrepResult, PrepDefinition, PrepOptions } from "./types.ts";
-
-async function isCommandAvailable(command: string): Promise<boolean> {
-  const result = await spawn({
-    cmd: "which",
-    args: [command],
-    env: filterEnvForUntrustedCode(),
-  });
-  return result.exitCode === 0;
-}
 
 export const installNodeDependencies: PrepDefinition = {
   name: "installNodeDependencies",
+  inputs: ["package.json", ...Object.keys(LOCKS)],
 
   shouldRun: () => {
     const packageJsonPath = join(process.cwd(), "package.json");
@@ -48,6 +46,17 @@ export const installNodeDependencies: PrepDefinition = {
       log.info(`» detected package manager: ${packageManager} (${agent})`);
     } else {
       log.info(`» no package manager declared, defaulting to npm`);
+    }
+
+    if (process.env.CI === "true" && getSandboxMethod() === "none") {
+      return {
+        language: "node",
+        packageManager,
+        dependenciesInstalled: false,
+        issues: [
+          "skipped: this runner has no PID namespace to contain a package manager, which runs repository code even with --ignore-scripts",
+        ],
+      };
     }
 
     // provisioning: corepack for pnpm/yarn, legacy npm-install-g for bun/deno.
@@ -123,10 +132,11 @@ export const installNodeDependencies: PrepDefinition = {
 
     const fullCommand = `${resolved.command} ${resolved.args.join(" ")}`;
     log.info(`» running: ${fullCommand}`);
-    const result = await spawn({
+    const result = await runSandboxedCommand({
       cmd: resolved.command,
       args: resolved.args,
       env: filterEnvForUntrustedCode(),
+      deadlineMs: DEPENDENCY_INSTALL_DEADLINE_MS,
     });
 
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();

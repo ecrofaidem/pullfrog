@@ -1,12 +1,31 @@
 import { type } from "arktype";
 import type { PrepOptions, PrepResult } from "../prep/index.ts";
-import { runPrepPhase } from "../prep/index.ts";
+import { $ } from "../utils/shell.ts";
+import { changedPrepInputs, runPrepPhase } from "../prep/index.ts";
 import { packageManagerBinDir } from "../utils/packageManager.ts";
 import type { ToolContext } from "./server.ts";
 import { execute, tool } from "./shared.ts";
 
 // empty schema for tools with no parameters
 const EmptyParams = type({});
+
+const currentHead = () => $("git", ["rev-parse", "--verify", "HEAD"], { log: false, onError: () => {} }).trim();
+
+export function staleInstallNote(ctx: ToolContext): string {
+  const install = ctx.toolState.dependencyInstallation;
+  if (!install?.head || ctx.payload.shell === "disabled") return "";
+  try {
+    const to = currentHead();
+    if (!to || to === install.head) return "";
+    const changed = changedPrepInputs({ from: install.head, to });
+    if (!changed.length) return "";
+    const listed = changed.slice(0, 10).join(", ");
+    const more = changed.length > 10 ? ` and ${changed.length - 10} more files` : "";
+    return ` Dependencies were installed before checkout_pr changed ${listed}${more}. Reinstall with the project's package manager before running checks that need them, unless you already did.`;
+  } catch {
+    return " Dependencies were installed before checkout_pr. Check for changes to manifests and lockfiles before running tests.";
+  }
+}
 
 /**
  * format prep results into agent-friendly message
@@ -87,6 +106,7 @@ export function startInstallation(ctx: ToolContext): void {
   // initialize state and start installation
   const promise = runPrepPhase(prepOptions);
   ctx.toolState.dependencyInstallation = {
+    head: currentHead(),
     status: "in_progress",
     promise,
     results: undefined,
@@ -124,14 +144,15 @@ export function StartDependencyInstallationTool(ctx: ToolContext) {
         return {
           status: state.status,
           message: `Dependency installation already completed.`,
-          summary: formatPrepResults(state.results || []),
+          summary: formatPrepResults(state.results || []) + staleInstallNote(ctx),
         };
       }
 
       // already in progress
       if (state?.status === "in_progress") {
         return {
-          status: "in_progress",
+          head: currentHead(),
+    status: "in_progress",
           message:
             "Dependency installation is already in progress. Call await_dependency_installation when you need to use them.",
         };
@@ -170,7 +191,7 @@ export function AwaitDependencyInstallationTool(ctx: ToolContext) {
       if (state.status === "completed" || state.status === "failed") {
         return {
           status: state.status,
-          message: formatPrepResults(state.results || []),
+          message: formatPrepResults(state.results || []) + staleInstallNote(ctx),
         };
       }
 
@@ -183,7 +204,7 @@ export function AwaitDependencyInstallationTool(ctx: ToolContext) {
 
       return {
         status: state.status,
-        message: formatPrepResults(results),
+        message: formatPrepResults(results) + staleInstallNote(ctx),
       };
     }),
   });

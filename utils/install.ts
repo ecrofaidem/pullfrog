@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import * as yes from "yes";
+import { AGENT_BIN_DIR_RELPATH } from "../agents/nativeFsDenies.ts";
+import { filterEnvForUntrustedCode } from "./secrets.ts";
+import { spawn } from "./subprocess.ts";
 import { log } from "./cli.ts";
 
 export interface InstallFromNpmTarballParams {
@@ -48,16 +52,37 @@ interface NpmRegistryData {
   versions: Record<string, unknown>;
 }
 
-/**
- * The npm that launched this CLI through `npx`, run under our own node. A bare
- * `npm` resolves the runner's `externals/node24/bin/npm` first (the bootstrap
- * prepends that dir), and self-hosted pools ship it as a shim over a missing
- * `lib/cli.js` — the same partial tree #1084 hit for `npx`.
- */
-function resolveNpm(): { command: string; args: string[] } {
-  const npmCli = process.env.npm_execpath;
-  if (npmCli?.endsWith("npm-cli.js")) return { command: process.execPath, args: [npmCli] };
-  return { command: "npm", args: [] };
+export const NPM_BOUNDED_CONFIG = {
+  npm_config_audit: "false",
+  npm_config_fetch_timeout: "30000",
+  npm_config_fetch_retries: "1",
+};
+
+function npmCliDir(): string | undefined {
+  const dirs = [join(dirname(process.execPath), "../lib/node_modules/npm/bin")];
+  const npmPath = process.env.NPM_EXECPATH ?? process.env.npm_execpath;
+  if (npmPath?.endsWith("npm-cli.js")) dirs.unshift(dirname(npmPath));
+  return dirs.find((dir) => existsSync(join(dir, "npm-cli.js")));
+}
+
+export function resolveNpm() {
+  const cliDir = npmCliDir();
+  if (cliDir) {
+    return {
+      command: process.execPath,
+      args: [join(cliDir, "npm-cli.js")],
+      env: NPM_BOUNDED_CONFIG,
+    };
+  }
+  return { command: "npm", args: [], env: NPM_BOUNDED_CONFIG };
+}
+
+export function linkNpm(dir: string): void {
+  const cliDir = npmCliDir();
+  for (const name of ["npm", "npx"]) {
+    const target = cliDir ? join(cliDir, `${name}-cli.js`) : join(dirname(process.execPath), name);
+    if (existsSync(target)) symlinkSync(target, join(dir, name));
+  }
 }
 
 /**
@@ -74,15 +99,44 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
   // `npm install --production` against the previous package's manifest — which
   // prunes the earlier CLI's own dependencies. main.ts installs opencode for
   // model introspection on every run, so this collides with whichever harness
-  // then installs.
-  const packageRoot = join(tempDir, `npm-${params.packageName.replace(/[^a-z0-9]+/gi, "-")}`);
-  const extractedDir = join(packageRoot, "package");
-  const cliPath = join(extractedDir, params.executablePath);
+  const packageRoot = join(
+    tempDir,
+    AGENT_BIN_DIR_RELPATH,
+    `npm-${params.packageName.replace(/[^a-z0-9]+/gi, "-")}`
+  );
+  const cliPath = join(packageRoot, "package", params.executablePath);
 
-  if (existsSync(cliPath)) {
-    log.debug(`» using cached binary at ${cliPath}`);
-    return cliPath;
-  }
+  await installTarball({ ...params, packageRoot, cliPath });
+  return cliPath;
+}
+
+const INSTALL_ATTEMPT_MS = 3 * 60_000;
+
+const installTarball = yes.query({
+  name: "installFromNpmTarball",
+  retry: [5000],
+  run: async (params: InstallTarget) => {
+    if (existsSync(params.cliPath)) return;
+    rmSync(params.packageRoot, { recursive: true, force: true });
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new Error(
+      `${params.packageName} did not install within ${INSTALL_ATTEMPT_MS / 1000}s`
+    )), INSTALL_ATTEMPT_MS).unref();
+    try {
+      await installTarballOnce(params, deadline.signal);
+    } catch (error) {
+      rmSync(params.packageRoot, { recursive: true, force: true });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+});
+
+type InstallTarget = InstallFromNpmTarballParams & { packageRoot: string; cliPath: string };
+
+async function installTarballOnce(params: InstallTarget, signal: AbortSignal) {
+  const extractedDir = join(params.packageRoot, "package");
 
   // Resolve version if it's a range or "latest"
   let resolvedVersion = params.version;
@@ -94,7 +148,7 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
     const npmRegistry = process.env.NPM_REGISTRY || "https://registry.npmjs.org";
     log.debug(`» resolving version for ${params.version}...`);
     try {
-      const registryResponse = await fetch(`${npmRegistry}/${params.packageName}`);
+      const registryResponse = await fetch(`${npmRegistry}/${params.packageName}`, { signal });
       if (!registryResponse.ok) {
         throw new Error(`Failed to query registry: ${registryResponse.status}`);
       }
@@ -111,8 +165,8 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
 
   log.debug(`» installing ${params.packageName}@${resolvedVersion}...`);
 
-  mkdirSync(packageRoot, { recursive: true });
-  const tarballPath = join(packageRoot, "package.tgz");
+  mkdirSync(params.packageRoot, { recursive: true });
+  const tarballPath = join(params.packageRoot, "package.tgz");
 
   // Download tarball from npm
   const npmRegistry = process.env.NPM_REGISTRY || "https://registry.npmjs.org";
@@ -127,7 +181,7 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
   }
 
   log.debug(`» downloading from ${tarballUrl}...`);
-  const response = await fetch(tarballUrl);
+  const response = await fetch(tarballUrl, { signal });
   if (!response.ok) {
     throw new Error(`Failed to download tarball: ${response.status} ${response.statusText}`);
   }
@@ -135,16 +189,18 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
   // Write tarball to file
   if (!response.body) throw new Error("Response body is null");
   const fileStream = createWriteStream(tarballPath);
-  await pipeline(response.body, fileStream);
+  await pipeline(response.body, fileStream, { signal });
   log.debug(`» downloaded tarball to ${tarballPath}`);
 
   // Extract tarball
   log.debug(`» extracting tarball...`);
-  const extractResult = spawnSync("tar", ["-xzf", tarballPath, "-C", packageRoot], {
-    stdio: "pipe",
-    encoding: "utf-8",
+  const extractResult = await spawn({
+    cmd: "tar",
+    args: ["-xzf", tarballPath, "-C", params.packageRoot],
+    signal,
+    killGroup: true,
   });
-  if (extractResult.status !== 0) {
+  if (extractResult.exitCode !== 0) {
     throw new Error(
       `Failed to extract tarball: ${extractResult.stderr || extractResult.stdout || "Unknown error"}`
     );
@@ -153,40 +209,43 @@ export async function installFromNpmTarball(params: InstallFromNpmTarballParams)
   // Install dependencies if requested
   if (params.installDependencies) {
     log.debug(`» installing dependencies for ${params.packageName}...`);
+    const shipped = statSync(params.cliPath, { throwIfNoEntry: false })?.size;
     const npm = resolveNpm();
-    const installResult = spawnSync(npm.command, [...npm.args, "install", "--production"], {
+    const installArgs = ["install", "--omit=dev", "--include=optional", "--ignore-scripts=false"];
+    const installResult = await spawn({
+      cmd: npm.command,
+      args: [...npm.args, ...installArgs],
       cwd: extractedDir,
-      stdio: "pipe",
-      encoding: "utf-8",
       // @anthropic-ai/claude-code (2.1.113+) guards its `prepare` script with an
       // `AUTHORIZED` env check that hard-fails any non-release install. we need
       // its `postinstall` (which copies the native binary from the platform
       // optionalDependency over the bin/claude.exe stub) to run, so we set the
       // flag to no-op the guard. harmless for packages without such a guard.
-      env: { ...process.env, AUTHORIZED: "1" },
+      env: { ...npm.env, ...filterEnvForUntrustedCode(), AUTHORIZED: "1" },
+      signal,
+      killGroup: true,
+      activityTimeout: 0,
     });
-    if (installResult.status !== 0) {
+    const npmOutput = `${installResult.stderr}${installResult.stdout}`.trim() || "Unknown error";
+    if (installResult.exitCode !== 0) {
+      throw new Error(`Failed to install dependencies: ${npmOutput}`);
+    }
+    if (statSync(params.cliPath, { throwIfNoEntry: false })?.size === shipped) {
       throw new Error(
-        `Failed to install dependencies: ${installResult.stderr || installResult.stdout || "Unknown error"}`
+        `npm installed ${params.packageName} without its platform binary: ${npmOutput}`
       );
     }
     log.debug(`» dependencies installed`);
   }
 
-  // checked AFTER the dependency install, not before: every CLI we pull this
-  // way ships its real executable in a platform optionalDependency, so the
-  // path only exists once `npm install` has run (claude's postinstall copies
-  // over a stub, codex's vendor dir isn't in the base tarball at all).
-  if (!existsSync(cliPath)) {
-    throw new Error(`Executable not found in extracted package at ${cliPath}`);
+  if (!existsSync(params.cliPath)) {
+    throw new Error(`Executable not found in extracted package at ${params.cliPath}`);
   }
 
   // Make the file executable
-  chmodSync(cliPath, 0o755);
+  chmodSync(params.cliPath, 0o755);
 
-  log.debug(`» ${params.packageName} installed at ${cliPath}`);
-
-  return cliPath;
+  log.debug(`» ${params.packageName} installed at ${params.cliPath}`);
 }
 
 /**

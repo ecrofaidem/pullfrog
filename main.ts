@@ -10,7 +10,7 @@ import { findDanglingPromptToolRefs } from "./external.ts";
 import { reportProgress } from "./mcp/comment.ts";
 import { startInstallation } from "./mcp/dependencies.ts";
 import { startMcpHttpServer, type ToolContext } from "./mcp/server.ts";
-import { getSandboxMethod } from "./mcp/shell.ts";
+import { getSandboxMethod, narrowProcessPath, recordGitDir } from "./utils/sandbox.ts";
 import { computeModes } from "./modes.ts";
 import { isReviewRun } from "./utils/codexSpeed.ts";
 import { reviewSubagentsForRun } from "./utils/reviewSubagents.ts";
@@ -44,7 +44,7 @@ import {
 } from "./utils/credentialPool.ts";
 import { recordDiffReadFromToolUse } from "./utils/diffCoverage.ts";
 import { onExitSignal } from "./utils/exitHandler.ts";
-import { resolveGit, setGitAuthServer } from "./utils/gitAuth.ts";
+import { resolveGit, setGitAuthServer, snapshotGitHooks } from "./utils/gitAuth.ts";
 import { startGitAuthServer } from "./utils/gitAuthServer.ts";
 import {
   createOctokit,
@@ -70,11 +70,17 @@ import { applyOverrides } from "./utils/overrides.ts";
 import {
   type ProvisionablePackageManager,
   packageManagerBinDir,
+  provisionNpm,
   provisionPackageManager,
   resolvePackageManagerSpec,
 } from "./utils/packageManager.ts";
 import { aggregateUsage, patchWorkflowRunFields } from "./utils/patchWorkflowRunFields.ts";
-import { resolveOutputSchema, resolvePayload, resolvePromptInput } from "./utils/payload.ts";
+import {
+  isOutsideAuthor,
+  resolveOutputSchema,
+  resolvePayload,
+  resolvePromptInput,
+} from "./utils/payload.ts";
 import { resolveTrialFallback, runProxyResolution } from "./utils/proxy.ts";
 import { fetchPreviousSnapshot, persistSummary, seedSummaryFile } from "./utils/prSummary.ts";
 import { handleAgentResult } from "./utils/run.ts";
@@ -265,6 +271,7 @@ export async function main(): Promise<MainResult> {
   // below have persisted the PR summary and learnings they read from here.
   using tempDir = createTempDirectory();
   const tmpdir = tempDir.path;
+  provisionNpm(tmpdir);
 
   // install OpenCode + capture the BASELINE model set BEFORE dbSecrets and
   // Codex auth.json are in scope. this is the set of models OpenCode can
@@ -284,7 +291,7 @@ export async function main(): Promise<MainResult> {
   // customer run died before the agent started. with no repo dir resolved there
   // is nothing to protect, so the window simply does not open.
   const repoDir = payload.cwd;
-  const preIntrospectionDirty = !runContext.codexPool && repoDir ? await dirtyTrackedPaths({ cwd: repoDir }) : null;
+  const preIntrospectionDirty = !runContext.codexPool && repoDir ? dirtyTrackedPaths({ cwd: repoDir }) : null;
   const opencodeCliPath = runContext.codexPool ? undefined : await agents.opencode.install();
   if (opencodeCliPath !== undefined) captureBaselineModels({ cliPath: opencodeCliPath, tmpdir });
 
@@ -338,7 +345,7 @@ export async function main(): Promise<MainResult> {
 
   // close the window opened before the baseline capture.
   if (preIntrospectionDirty && repoDir) {
-    await restoreDirtiedSince({
+    restoreDirtiedSince({
       before: preIntrospectionDirty,
       actor: "model introspection",
       cwd: repoDir,
@@ -368,6 +375,9 @@ export async function main(): Promise<MainResult> {
     oidc: oidcCredentials,
   });
 
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+
   // wipe the GHA runner's known credential leak surface inside $RUNNER_TEMP
   // before the agent spawns. our installation token is already in memory
   // (tokenRef above), and setupGit's includeIf strip handles the matching
@@ -394,11 +404,7 @@ export async function main(): Promise<MainResult> {
     );
   }
 
-  // clear OIDC env vars in restricted mode to prevent agent from minting tokens
-  if (payload.shell !== "enabled") {
-    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-    delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  }
+  if (payload.shell !== "enabled") narrowProcessPath(tmpdir);
 
   // Proxy decision: mint an OpenRouter key for OSS repos or managed billing
   // accounts. BillingError (402) and TransientError (503) get rendered inside
@@ -635,6 +641,7 @@ export async function main(): Promise<MainResult> {
       shell: payload.shell,
       postCheckoutScript: runContext.repoSettings.postCheckoutScript,
     });
+    if (payload.shell !== "enabled") recordGitDir();
     timer.checkpoint("git");
 
     // pin the project's package manager via corepack BEFORE the setup hook
@@ -766,6 +773,7 @@ export async function main(): Promise<MainResult> {
     // on failure toolState.learningsFilePath stays unset, and downstream
     // consumers (`persistLearnings`, agent harnesses, `resolveInstructions`)
     // all treat undefined as "no learnings affordance this run".
+    toolState.learningsLocked = isOutsideAuthor(payload.event);
     try {
       const learningsPath = await seedLearningsFile({
         tmpdir,
@@ -986,6 +994,7 @@ export async function main(): Promise<MainResult> {
       log.info("» inner activity safety net stood down — turn recovered");
     };
 
+    snapshotGitHooks(process.cwd());
     const agentPromise = agent.run({
       checkDocsBudget: docsUpdate?.checkBudget,
       payload,

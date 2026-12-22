@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import * as core from "@actions/core";
+import { maskSecret, saveSecretState } from "./secretCommands.ts";
 import type { CodexPoolAssignment, CodexPoolDenial, CodexPoolResponse } from "./codexPoolProtocol.ts";
 import { OAUTH_WRITEBACK_STATE } from "./oauthWriteback.ts";
 
@@ -10,7 +10,7 @@ let cleanup: { apiToken: string; entries: []; codexPool: CodexPoolCleanup } | un
 export function codexPoolRuntimeInstance(): string {
   const saved = process.env.STATE_codex_pool_instance;
   runtimeInstance ??= saved && UUID.test(saved) ? saved : randomUUID();
-  core.saveState("codex_pool_instance", runtimeInstance);
+  saveSecretState("codex_pool_instance", runtimeInstance);
   return runtimeInstance;
 }
 
@@ -53,11 +53,11 @@ export interface CodexPoolCleanup {
 
 /** Register post cleanup before any other startup work can fail. */
 export function rememberCodexPoolAssignment(assignment: CodexPoolAssignment, apiToken: string): void {
-  core.setSecret(assignment.capability);
-  if (apiToken) core.setSecret(apiToken);
+  maskSecret(assignment.capability);
+  if (apiToken) maskSecret(apiToken);
   const codexPool: CodexPoolCleanup = { assignment, childState: "not_started" };
   cleanup = { apiToken, entries: [], codexPool };
-  core.saveState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
+  saveSecretState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
 }
 
 /** Retain the isolated native auth file for the existing GHA post hook. */
@@ -65,7 +65,7 @@ export function registerCodexPoolAuth(authPath?: string): boolean {
   if (!cleanup) return false;
   if (!authPath) throw new Error("Codex pool auth installation failed");
   cleanup.codexPool.authPath = authPath;
-  core.saveState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
+  saveSecretState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
   return true;
 }
 
@@ -75,7 +75,7 @@ export function markCodexPoolChild(state: "running" | "stopped"): void {
     throw new Error("The previous Codex pool child has not closed");
   }
   cleanup.codexPool.childState = state;
-  core.saveState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
+  saveSecretState(OAUTH_WRITEBACK_STATE, JSON.stringify(cleanup));
 }
 
 export function describeCodexPoolDenial(denial: CodexPoolDenial): string {

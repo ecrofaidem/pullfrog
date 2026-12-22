@@ -75,6 +75,7 @@ import {
 } from "../utils/activity.ts";
 import type { AgentDiagnostic } from "../utils/agentHangReport.ts";
 import { formatJsonValue, log } from "../utils/cli.ts";
+import { NPM_BOUNDED_CONFIG } from "../utils/install.ts";
 import { installCodexAuth, installXaiAuth } from "../utils/codexHome.ts";
 import type { OAuthWriteback } from "../utils/codexRefreshDetect.ts";
 import { OAUTH_WRITEBACK_STATE } from "../utils/oauthWriteback.ts";
@@ -88,7 +89,7 @@ import type { TodoTracker } from "../utils/todoTracking.ts";
 import { getDevDependencyVersion } from "../utils/version.ts";
 import { resolveVertexOpenCodeModel } from "../utils/vertex.ts";
 import { dirtyTrackedPaths, restoreDirtiedSince } from "../utils/worktree.ts";
-import { GIT_NATIVE_READ_DENY_OPENCODE, GIT_NATIVE_WRITE_DENY_OPENCODE } from "./nativeFsDenies.ts";
+import { AGENT_BIN_DIR_RELPATH, OPENCODE_BIN_DIR_RELPATH, GIT_NATIVE_READ_DENY_OPENCODE, GIT_NATIVE_WRITE_DENY_OPENCODE } from "./nativeFsDenies.ts";
 import {
   buildOpencodeSubagentGateSource,
   PULLFROG_OPENCODE_GATE_PLUGIN_FILENAME,
@@ -1310,6 +1311,8 @@ export const opencode = agent({
         "/tmp/*": "allow",
         [opencodePluginDir]: "deny",
         [`${opencodePluginDir}/*`]: "deny",
+        [join(ctx.tmpdir, AGENT_BIN_DIR_RELPATH, "*")]: "deny",
+        [join(ctx.tmpdir, OPENCODE_BIN_DIR_RELPATH, "*")]: "deny",
       },
       read: { "*": "allow", ...GIT_NATIVE_READ_DENY_OPENCODE },
       edit: { "*": "allow", ...GIT_NATIVE_WRITE_DENY_OPENCODE },
@@ -1323,6 +1326,7 @@ export const opencode = agent({
     // also pass PWD on the spawn env so any in-server tool that re-resolves
     // cwd locally lands in repoDir.
     const env: NodeJS.ProcessEnv = {
+      ...NPM_BOUNDED_CONFIG,
       ...process.env,
       ...homeEnv,
       PWD: repoDir,
@@ -1380,7 +1384,7 @@ export const opencode = agent({
     // land after prep's restore window nothing owned them — `checkout_pr` then
     // refused for the rest of the run (#1133). the binary exposes no
     // project-plugin-root override, so snapshot here and restore below.
-    const preBootDirty = await dirtyTrackedPaths();
+    const preBootDirty = dirtyTrackedPaths();
     const server = await bootOpencodeServer({ cliPath, env, cwd: repoDir });
     // the SDK's bundled fetch tries to disable per-request timeouts via the
     // bun-only `req.timeout = false` no-op, which does nothing under node/undici
@@ -1418,7 +1422,7 @@ export const opencode = agent({
       // config and plugins load lazily during instance bootstrap — on the first
       // request, not at spawn — so this is the earliest point the startup writes
       // above have all landed, and it is still ahead of the first agent turn.
-      await restoreDirtiedSince({ before: preBootDirty, actor: "agent startup" });
+      restoreDirtiedSince({ before: preBootDirty, actor: "agent startup" });
       if (sessionResp.error || !sessionResp.data) {
         const msg = sessionResp.error
           ? formatPromptError(sessionResp.error)

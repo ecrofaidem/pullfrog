@@ -15,7 +15,7 @@
 
 import { runPullfrogCli } from "./runCli.ts";
 
-if (process.env.STATE_oauth_writeback || process.env.STATE_subscription_data_dir) {
+if (process.env.STATE_oauth_writeback || process.env.STATE_subscription_data_dir || process.env.STATE_temp_dir) {
   runPullfrogCli({
     cliArgs: ["gha", "--post"],
     // the workflow is over; a bootstrap failure here must not turn a finished

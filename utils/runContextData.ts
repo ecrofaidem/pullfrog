@@ -7,6 +7,7 @@ import { log } from "./cli.ts";
 import { mintIdToken, type OctokitWithPlugins, parseRepoContext } from "./github.ts";
 import { isTransientOctokitError } from "./isTransientNetworkError.ts";
 import type { CodexPoolAssignment, CodexPoolDenial } from "./codexPoolProtocol.ts";
+import { maskSecret } from "./secretCommands.ts";
 import { type AccountPlan, fetchRunContext, type RepoSettings } from "./runContext.ts";
 import type { CredentialAccess } from "./subscriptionCredentials.ts";
 
@@ -107,6 +108,7 @@ export async function resolveRunContextData(
     }),
   ]);
 
+  if (runContext.apiToken) maskSecret(runContext.apiToken);
   return {
     repo: {
       owner: repoContext.owner,

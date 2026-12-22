@@ -2,8 +2,8 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { removeIncludeIfEntries } from "./setup.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { removeAbandonedTempDirectory, removeIncludeIfEntries } from "./setup.ts";
 
 describe("removeIncludeIfEntries", () => {
   let repoDir: string;
@@ -115,4 +115,20 @@ describe("removeIncludeIfEntries", () => {
   it("is a no-op when no includeIf entries exist", () => {
     expect(() => removeIncludeIfEntries(repoDir)).not.toThrow();
   });
+});
+
+it("removes abandoned run directories and leaves unrelated temp directories alone", () => {
+  const abandoned = mkdtempSync(join(tmpdir(), "pullfrog-"));
+  const other = mkdtempSync(join(tmpdir(), "pullfrog-other-"));
+  try {
+    vi.stubEnv("STATE_temp_dir", other);
+    removeAbandonedTempDirectory();
+    expect(existsSync(other)).toBe(true);
+    vi.stubEnv("STATE_temp_dir", abandoned);
+    removeAbandonedTempDirectory();
+    expect(existsSync(abandoned)).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const dir of [other, abandoned]) rmSync(dir, { recursive: true, force: true });
+  }
 });

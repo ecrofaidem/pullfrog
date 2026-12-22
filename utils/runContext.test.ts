@@ -4,6 +4,7 @@ import { fetchRunContext } from "./runContext.ts";
 import * as core from "@actions/core";
 
 vi.mock("./apiFetch.ts", () => ({ apiFetch: vi.fn() }));
+vi.mock("./globals.ts", async importOriginal => ({ ...await importOriginal<typeof import("./globals.ts")>(), isGitHubActions: true }));
 vi.mock("@actions/core", () => ({ saveState: vi.fn(), setSecret: vi.fn() }));
 
 const request = { token: "job-token", repoContext: { owner: "owner", name: "repo" }, oidcToken: "oidc", plainPrompt: false };
@@ -115,7 +116,6 @@ describe("Codex pool startup", () => {
     expect(fallback).not.toHaveProperty("codexPoolRefused");
   });
 });
-
 
 it("passes access-only server credentials through the actual runner startup boundary", async () => {
   const accessAuth = JSON.stringify({ auth_mode: "chatgptAuthTokens", tokens: {

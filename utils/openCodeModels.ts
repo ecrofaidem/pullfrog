@@ -55,10 +55,13 @@ function readModels(params: { cliPath: string; tmpdir: string }): Set<string> {
   // spawnSync, not execFileSync: we want opencode's stderr as a value rather
   // than a throw, and `stdio` keeps it out of the job log (execFileSync leaks
   // it to the parent, so a config error printed once per capture).
+  const env: NodeJS.ProcessEnv = { ...process.env, ...openCodeHomeEnv(params.tmpdir) };
+  delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   const result = spawnSync(params.cliPath, ["models"], {
     encoding: "utf-8",
     timeout: 30_000,
-    env: { ...process.env, ...openCodeHomeEnv(params.tmpdir) },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.status !== 0) {

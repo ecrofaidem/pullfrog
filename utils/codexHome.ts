@@ -57,7 +57,7 @@ import { parseCodexAccessAuth } from "./codexAccessAuth.ts";
 import { type CodexAuthBody, parseCodexAuthBody } from "./codexOAuth.ts";
 import { decodeJwtExpMs } from "./oauthShared.ts";
 import { SUBSCRIPTION_DATA_DIR_STATE } from "./oauthWriteback.ts";
-import { saveSecretState } from "./secretCommands.ts";
+import { maskSecret, saveSecretState } from "./secretCommands.ts";
 import { parseXaiAuthBody, type XaiAuthBody } from "./xaiOAuth.ts";
 
 const CODEX_AUTH_ENV = "CODEX_AUTH_JSON";
@@ -118,6 +118,12 @@ function isRejectedChain(body: CodexAuthBody): boolean {
   return true;
 }
 
+function maskTokens(tokens: { access_token: string; refresh_token?: string; id_token?: string }): void {
+  maskSecret(tokens.access_token);
+  if (tokens.refresh_token) maskSecret(tokens.refresh_token);
+  if (tokens.id_token) maskSecret(tokens.id_token);
+}
+
 export interface InstalledCodexAuth {
   /** absolute path of the auth.json we wrote — caller passes this to the
    * post-hook via core.saveState for refresh-detection later. */
@@ -153,6 +159,7 @@ export function installCodexAuth(): InstalledCodexAuth | null {
     log.warning(`» ${CODEX_AUTH_ENV} present but malformed; ignoring`);
     return null;
   }
+  maskTokens(body.tokens);
   if (isRejectedChain(body)) return null;
 
   // decode the access_token's JWT exp so opencode trusts the token until
@@ -248,6 +255,7 @@ export function installXaiAuth(): InstalledXaiAuth | null {
     log.warning(`» ${XAI_AUTH_ENV} present but malformed; ignoring`);
     return null;
   }
+  maskTokens(body.tokens);
   if (isXaiRejectedChain(body)) return null;
 
   const xdgDataHome = resolveDataHome();
@@ -322,6 +330,7 @@ export function installCodexHome(): InstalledCodexHome | null {
     log.warning(`» ${CODEX_AUTH_ENV} present but malformed; ignoring`);
     return null;
   }
+  maskTokens(body.tokens);
   if (body.auth_mode === "chatgpt" && isRejectedChain(body)) return null;
   if (!body.tokens.id_token) {
     log.warning(

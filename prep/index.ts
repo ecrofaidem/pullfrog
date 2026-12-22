@@ -1,5 +1,7 @@
+import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
 import { log } from "../utils/cli.ts";
+import { $ } from "../utils/shell.ts";
 import { dirtyTrackedPaths, restoreDirtiedSince } from "../utils/worktree.ts";
 import { installNodeDependencies } from "./installNodeDependencies.ts";
 import { installPythonDependencies } from "./installPythonDependencies.ts";
@@ -9,6 +11,13 @@ export type { PrepOptions, PrepResult } from "./types.ts";
 
 // register all prep steps here
 const prepSteps: PrepDefinition[] = [installNodeDependencies, installPythonDependencies];
+
+export function changedPrepInputs(params: { from: string; to: string }): string[] {
+  const inputs = new Set(prepSteps.flatMap((step) => step.inputs));
+  return $("git", ["diff", "--no-renames", "--name-only", params.from, params.to], { log: false })
+    .split("\n")
+    .filter((path) => inputs.has(basename(path)));
+}
 
 /**
  * run all prep steps sequentially.
@@ -22,7 +31,7 @@ export async function runPrepPhase(options: PrepOptions): Promise<PrepResult[]> 
   // prep is non-mutating by contract; snapshot so any tracked drift from
   // lifecycle scripts can be attributed to prep and restored, even when a
   // step fails partway through.
-  const preDirty = await dirtyTrackedPaths();
+  const preDirty = dirtyTrackedPaths();
 
   try {
     for (const step of prepSteps) {
@@ -46,7 +55,7 @@ export async function runPrepPhase(options: PrepOptions): Promise<PrepResult[]> 
     // #906: frozen installs run package lifecycle scripts that rewrite tracked
     // generated files (the msw worker, etc.), and the resulting dirt makes
     // `checkout_pr` refuse for the rest of the run.
-    await restoreDirtiedSince({ before: preDirty, actor: "prep" });
+    restoreDirtiedSince({ before: preDirty, actor: "prep" });
   }
 
   const totalDurationMs = performance.now() - startTime;

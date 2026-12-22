@@ -1,12 +1,15 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type GitAuthServer, startGitAuthServer } from "./gitAuthServer.ts";
 
 let server: GitAuthServer | undefined;
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   if (server) {
     await server.close();
     server = undefined;
@@ -144,6 +147,23 @@ describe("askpass script generation", () => {
     expect(content).toContain(code);
     // token should NOT be in the script — only port and code
     expect(content).not.toContain("ghs_script_test");
+  });
+
+  it("only answers git and git-lfs prompts for the configured GitHub origin", async () => {
+    vi.stubEnv("GITHUB_SERVER_URL", "https://enterprise.example:8443");
+    server = await startGitAuthServer(makeTmpdir());
+    const script = server.writeAskpassScript(server.register("fake-token"));
+    const ask = (prompt: string) => promisify(execFile)(process.execPath, [script, prompt]);
+    await expect(ask("Username for 'https://enterprise.example:8443': ")).resolves.toMatchObject({ stdout: "x-access-token\n" });
+    await expect(ask('Password for "https://user@enterprise.example:8443/repo": ')).resolves.toMatchObject({ stdout: "fake-token\n" });
+    for (const prompt of [
+      "Password for 'https://other.example':",
+      "Password for 'http://enterprise.example:8443':",
+      "Password for 'https://enterprise.example':",
+      "Password:",
+    ]) {
+      await expect(ask(prompt)).rejects.toMatchObject({ code: 1, stdout: "" });
+    }
   });
 
   it("script handles Username prompt locally (no server call)", async () => {

@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+import { getSandboxMethod, spawnGitSandboxedSync } from "./sandbox.ts";
 import { spawnSync } from "node:child_process";
 import { type EnvMode, resolveEnv } from "./secrets.ts";
 
@@ -61,13 +63,18 @@ export function $(cmd: string, args: string[], options?: ShellOptions): string {
 
   // CRITICAL: use "ignore" for stdin instead of "inherit" to avoid breaking MCP transport
   // when running inside an MCP server, stdin is used for JSON-RPC protocol
-  const result = spawnSync(cmd, args, {
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding,
-    cwd: options?.cwd,
-    env,
-    maxBuffer: MAX_BUFFER_BYTES,
-  });
+  const method = basename(cmd) === "git" ? getSandboxMethod() : "none";
+  const result = method === "none"
+    ? spawnSync(cmd, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding,
+        cwd: options?.cwd,
+        env,
+        maxBuffer: MAX_BUFFER_BYTES,
+      })
+    : spawnGitSandboxedSync({
+        cmd, args, env, cwd: options?.cwd, encoding, maxBuffer: MAX_BUFFER_BYTES, method,
+      });
 
   const stdout = result.stdout ?? "";
   const stderr = result.stderr ?? "";

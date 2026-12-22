@@ -60,6 +60,7 @@ import {
 } from "./claudePretoolGate.ts";
 import { startGateServer } from "./gateServer.ts";
 import {
+  AGENT_BIN_DIR_RELPATH,
   CLAUDE_HOOK_ASSET_RELPATHS,
   GIT_NATIVE_READ_DENY_CLAUDE,
   GIT_NATIVE_WRITE_DENY_CLAUDE,
@@ -1043,7 +1044,7 @@ function buildClaudeSettings(params: ManagedSettingsParams): Record<string, unkn
   // reads stay allowed (the files are not secret; the write is the vector).
   // canonical set: action/agents/nativeFsDenies.ts. the MCP shell is sealed
   // separately by the read-only bind in action/mcp/shell.ts.
-  const hookDeny = CLAUDE_HOOK_ASSET_RELPATHS.flatMap((rel) => {
+  const hookDeny = [...CLAUDE_HOOK_ASSET_RELPATHS, `${AGENT_BIN_DIR_RELPATH}/**`].flatMap((rel) => {
     const abs = join(params.ctx.tmpdir, rel);
     return [`Edit(${abs})`, `Edit(/${abs})`];
   });
