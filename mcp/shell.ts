@@ -81,7 +81,7 @@ export async function killBackgroundProcesses(pids: number[]): Promise<void> {
   const targets = new Set(pids);
   if (process.platform === "linux") {
     const children = new Map<number, number[]>();
-    for (const entry of readdirSync("/proc")) {
+    for (const entry of existsSync("/proc") ? readdirSync("/proc") : []) {
       if (!/^\d+$/.test(entry)) continue;
       try {
         const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
