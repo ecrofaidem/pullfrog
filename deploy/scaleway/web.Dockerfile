@@ -1,4 +1,4 @@
-FROM node:26.8.1-bookworm-slim AS build
+FROM node:26.15.1-bookworm-slim AS build
 RUN npm install --global pnpm@11.24.0
 WORKDIR /app/server
 COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml ./
@@ -14,7 +14,7 @@ ARG VITE_CONVEX_SITE_URL
 ARG VITE_SITE_URL
 RUN pnpm build:node
 
-FROM node:26.8.1-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 WORKDIR /app
 COPY --from=build --chown=node:node /app/web/.output ./.output
 USER node
