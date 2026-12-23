@@ -89,9 +89,12 @@ In `ecrofaidem/monorepo`, Pullfrog can review PRs by `mf-routines-bot[bot]`
 receive a push from the app or a person. Other bot authors remain excluded.
 Bot pushes to human PRs and all bot comment commands stay blocked.
 
-Deploy Convex first, then the webhook Worker. If `review.authors_mode` is
-`allowlist`, add `mf-routines-bot[bot]` to the repository's existing
-`review.authors` list. Keep `review.on_push` enabled for follow-up reviews.
+After a maintainer merges the change, deploy only self-hosted Convex for
+the Scaleway installation. It receives webhooks directly. The monorepo
+already uses `review.authors_mode=all` and `review.on_push=true`, so no
+allowlist changes or new credentials are needed. Deploy the webhook Worker
+only for installations that route webhooks through it.
+
 Drafts and the ignore tag still suppress automatic reviews. The app receives
 no collaborator permissions.
 

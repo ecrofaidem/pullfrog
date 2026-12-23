@@ -521,6 +521,28 @@ describe("webhook ingestion", () => {
     }
 
     it.each(["opened", "ready_for_review", "synchronize"])(
+      "dispatches a signed %s delivery directly through Convex in all authors mode",
+      async (action) => {
+        const { t, repo } = await setup();
+        await t.run(ctx => ctx.db.patch(repo._id, { reviewAuthorsMode: "all", reviewAuthors: [] }));
+        const req = await request("pull_request", routinesPr(action));
+        const response = await t.fetch("/webhooks/github", {
+          method: "POST",
+          headers: req.headers,
+          body: await req.text(),
+        });
+        expect(response.status).toBe(202);
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+        expect(github.createCheckRun).toHaveBeenCalledTimes(1);
+        expect(github.dispatchWorkflow).toHaveBeenCalledTimes(1);
+        expect(envelope()).toMatchObject({
+          type: "review", triggerer: routinesBot.login,
+          event: { trigger: `pull_request_${action}`, authorPermission: "none" },
+        });
+      },
+    );
+
+    it.each(["opened", "ready_for_review", "synchronize"])(
       "dispatches one unprivileged review for a signed %s delivery",
       async (action) => {
         const { t } = await setup();
