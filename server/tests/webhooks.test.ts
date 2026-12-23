@@ -520,12 +520,14 @@ describe("webhook ingestion", () => {
       await t.action(internal.dispatch.handleEvent, { delivery: "direct", ...selected! });
     }
 
-    it.each(["opened", "ready_for_review", "synchronize"])(
-      "dispatches a signed %s delivery directly through Convex in all authors mode",
-      async (action) => {
+    it.each(["opened", "ready_for_review", "synchronize"].flatMap(action =>
+      [routinesBot, human].map(sender => ({ action, sender }))
+    ))(
+      "dispatches signed $action by $sender.login directly through Convex in all authors mode",
+      async ({ action, sender }) => {
         const { t, repo } = await setup();
         await t.run(ctx => ctx.db.patch(repo._id, { reviewAuthorsMode: "all", reviewAuthors: [] }));
-        const req = await request("pull_request", routinesPr(action));
+        const req = await request("pull_request", { ...routinesPr(action), sender });
         const response = await t.fetch("/webhooks/github", {
           method: "POST",
           headers: req.headers,
@@ -536,9 +538,10 @@ describe("webhook ingestion", () => {
         expect(github.createCheckRun).toHaveBeenCalledTimes(1);
         expect(github.dispatchWorkflow).toHaveBeenCalledTimes(1);
         expect(envelope()).toMatchObject({
-          type: "review", triggerer: routinesBot.login,
-          event: { trigger: `pull_request_${action}`, authorPermission: "none" },
+          type: "review", triggerer: sender.login,
+          event: { trigger: `pull_request_${action}`, issue_number: 42, authorPermission: "none" },
         });
+        expect(github.collaboratorPermission).not.toHaveBeenCalled();
       },
     );
 
@@ -573,9 +576,12 @@ describe("webhook ingestion", () => {
         type: "incremental_review", triggerer: sender.login,
         event: {
           before_sha: "reviewed",
-          ...(sender === human ? { authorPermission: "write", threadAuthorPermission: "none" } : { authorPermission: "none" }),
+          issue_number: 42,
+          authorPermission: "none",
+          ...(sender === human ? { threadAuthorPermission: "none" } : {}),
         },
       });
+      expect(github.collaboratorPermission).not.toHaveBeenCalled();
     });
 
     const push = routinesPr("synchronize");

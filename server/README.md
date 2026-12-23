@@ -95,8 +95,9 @@ already uses `review.authors_mode=all` and `review.on_push=true`, so no
 allowlist changes or new credentials are needed. Deploy the webhook Worker
 only for installations that route webhooks through it.
 
-Drafts and the ignore tag still suppress automatic reviews. The app receives
-no collaborator permissions.
+Drafts and the ignore tag still suppress automatic reviews. Automatic reviews
+of the app's PRs use `authorPermission: none` even when a collaborator pushes.
+The run records who triggered it.
 
 ## Ignoring a PR
 
