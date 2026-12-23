@@ -184,6 +184,8 @@ async function handlePullRequest(ctx: ActionCtx, payload: Json) {
       size: prSize(pr),
     },
     triggerer: String(payload.sender?.login ?? pr.user.login),
+    // Automatic review eligibility grants the App no collaborator permissions.
+    ...(isBot(pr.user) && isBot(payload.sender) ? { authorPermission: "none" as const } : {}),
     prompt,
     ...(reviewedHead ? { beforeSha: reviewedHead, baseSha: String(pr.base?.sha ?? "") } : {}),
   });
