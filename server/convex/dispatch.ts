@@ -184,6 +184,8 @@ async function handlePullRequest(ctx: ActionCtx, payload: Json) {
       size: prSize(pr),
     },
     triggerer: String(payload.sender?.login ?? pr.user.login),
+    // Scope automatic reviews of bot PRs to this PR even when a collaborator pushes.
+    ...(isBot(pr.user) ? { authorPermission: "none" as const } : {}),
     prompt,
     ...(reviewedHead ? { beforeSha: reviewedHead, baseSha: String(pr.base?.sha ?? "") } : {}),
   });

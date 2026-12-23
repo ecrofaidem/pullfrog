@@ -38,6 +38,8 @@ const env: Env = {
 };
 const human = { login: "alice", type: "User" };
 const bot = { login: "ci[bot]", type: "Bot" };
+const routinesBot = { login: "mf-routines-bot[bot]", type: "Bot", id: 357510995 };
+const monorepo = { name: "monorepo", owner: { login: "ecrofaidem" }, default_branch: "main" };
 const repository = {
   name: "repo",
   owner: { login: "owner" },
@@ -78,6 +80,15 @@ function pullRequest(action = "opened") {
     },
   };
 }
+function routinesPr(action = "opened") {
+  const payload = pullRequest(action);
+  return {
+    ...payload,
+    repository: monorepo,
+    sender: routinesBot,
+    pull_request: { ...payload.pull_request, user: routinesBot },
+  };
+}
 function comment(body = "@custom-handle review this") {
   return {
     action: "created",
@@ -100,10 +111,10 @@ async function request(event: string, payload: unknown, delivery = "fixture-deli
   });
 }
 /** a prior review row: what makes the next push a delta from `headSha`. */
-async function seedReview(t: ReturnType<typeof convexTest>, headSha: string, pending = false) {
+async function seedReview(t: ReturnType<typeof convexTest>, headSha: string, pending = false, repo = { owner: "owner", name: "repo" }) {
   const id = await t.mutation(internal.runs.recordDispatch, {
-    owner: "owner",
-    repo: "repo",
+    owner: repo.owner,
+    repo: repo.name,
     dispatchId: "seed0001",
     kind: "review",
     trigger: "pull_request_opened",
@@ -491,6 +502,142 @@ describe("webhook ingestion", () => {
   function envelope() {
     return JSON.parse(vi.mocked(github.dispatchWorkflow).mock.calls[0][0].inputs.prompt);
   }
+
+  describe("routines app reviews", () => {
+    async function setup(target = monorepo) {
+      const t = convexTest(schema, modules);
+      const repo = await t.mutation(internal.repos.ensure, { owner: target.owner.login, name: target.name });
+      await t.run((ctx) => ctx.db.patch(repo._id, {
+        reviewAuthors: [human.login, routinesBot.login], handle: "custom-handle",
+      }));
+      await t.mutation(internal.actionVersion.set, { repo: "ecrofaidem/pullfrog@main", version: "0.1.67" });
+      return { t, repo };
+    }
+
+    async function dispatchPr(t: ReturnType<typeof convexTest>, payload: unknown) {
+      const selected = selectWebhook("pull_request", payload, "pullfrog.yml");
+      expect(selected).not.toBeNull();
+      await t.action(internal.dispatch.handleEvent, { delivery: "direct", ...selected! });
+    }
+
+    it.each(["opened", "ready_for_review", "synchronize"].flatMap(action =>
+      [routinesBot, human].map(sender => ({ action, sender }))
+    ))(
+      "dispatches signed $action by $sender.login directly through Convex in all authors mode",
+      async ({ action, sender }) => {
+        const { t, repo } = await setup();
+        await t.run(ctx => ctx.db.patch(repo._id, { reviewAuthorsMode: "all", reviewAuthors: [] }));
+        const req = await request("pull_request", { ...routinesPr(action), sender });
+        const response = await t.fetch("/webhooks/github", {
+          method: "POST",
+          headers: req.headers,
+          body: await req.text(),
+        });
+        expect(response.status).toBe(202);
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+        expect(github.createCheckRun).toHaveBeenCalledTimes(1);
+        expect(github.dispatchWorkflow).toHaveBeenCalledTimes(1);
+        expect(envelope()).toMatchObject({
+          type: "review", triggerer: sender.login,
+          event: { trigger: `pull_request_${action}`, issue_number: 42, authorPermission: "none" },
+        });
+        expect(github.collaboratorPermission).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["opened", "ready_for_review", "synchronize"])(
+      "dispatches one unprivileged review for a signed %s delivery",
+      async (action) => {
+        const { t } = await setup();
+        vi.stubGlobal("fetch", vi.fn(async (_url, init) => t.fetch("/webhooks/github", init)));
+        const req = await request("pull_request", routinesPr(action));
+        expect((await worker.fetch(req.clone(), env)).status).toBe(202);
+        expect((await worker.fetch(req, env)).status).toBe(200);
+        // A separate delivery for the same head must not create another check.
+        const duplicate = await request("pull_request", routinesPr(action), "another-delivery");
+        expect((await worker.fetch(duplicate, env)).status).toBe(202);
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+        expect(github.createCheckRun).toHaveBeenCalledTimes(1);
+        expect(github.dispatchWorkflow).toHaveBeenCalledTimes(1);
+        expect(github.collaboratorPermission).not.toHaveBeenCalled();
+        expect(envelope()).toMatchObject({
+          type: "review", triggerer: routinesBot.login, serverManagedReviews: true,
+          event: { trigger: `pull_request_${action}`, authorPermission: "none" },
+        });
+      },
+    );
+
+    it.each([routinesBot, human])("reviews a push by $login from the last reviewed head", async (sender) => {
+      const { t, repo } = await setup();
+      await seedReview(t, "reviewed", false, repo);
+      await dispatchPr(t, { ...routinesPr("synchronize"), sender });
+      expect(github.dispatchWorkflow).toHaveBeenCalledTimes(1);
+      expect(envelope()).toMatchObject({
+        type: "incremental_review", triggerer: sender.login,
+        event: {
+          before_sha: "reviewed",
+          issue_number: 42,
+          authorPermission: "none",
+          ...(sender === human ? { threadAuthorPermission: "none" } : {}),
+        },
+      });
+      expect(github.collaboratorPermission).not.toHaveBeenCalled();
+    });
+
+    const push = routinesPr("synchronize");
+    it.each([
+      ["another owner", { ...push, repository: { ...monorepo, owner: { login: "other" } } }],
+      ["another repo", { ...push, repository: { ...monorepo, name: "another" } }],
+      ["another bot", { ...push, sender: bot }],
+      ["another bot marking the PR ready", { ...routinesPr("ready_for_review"), sender: bot }],
+      ["a missing sender", { ...push, sender: undefined }],
+      ["a missing sender ID", { ...push, sender: { login: routinesBot.login, type: "Bot" } }],
+      ["a different sender ID", { ...push, sender: { ...routinesBot, id: 1 } }],
+      ["a bot push on a human PR", { ...push, pull_request: pullRequest().pull_request }],
+      ["a draft", { ...push, pull_request: { ...push.pull_request, draft: true } }],
+      ...[
+        bot,
+        { ...routinesBot, type: "User" },
+        { ...routinesBot, id: 1 },
+        { ...routinesBot, id: String(routinesBot.id) },
+        { ...routinesBot, login: "other[bot]" },
+        { login: routinesBot.login, type: "Bot" },
+      ].map(user => [`author ${JSON.stringify(user)}`, { ...push, sender: human, pull_request: { ...push.pull_request, user } }] as const),
+    ] as const)("rejects %s at selection and dispatch even in all mode", async (_, payload) => {
+      const { t, repo } = await setup(payload.repository);
+      await t.run(ctx => ctx.db.patch(repo._id, { reviewAuthorsMode: "all" }));
+      expect(selectWebhook("pull_request", payload, "pullfrog.yml")).toBeNull();
+      await t.action(internal.dispatch.handleEvent, { event: "pull_request", delivery: "direct", payload });
+      expect(github.findRepoInstallation).not.toHaveBeenCalled();
+      expect(github.dispatchWorkflow).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["disabled repo", { enabled: false }, ""],
+      ["author allowlist", { reviewAuthors: [human.login] }, ""],
+      ["disabled push reviews", { reviewOnSynchronize: false }, ""],
+      ["ignore tag", {}, "<!-- custom-handle ignore -->"],
+    ])("respects the %s", async (_, patch, body) => {
+      const { t, repo } = await setup();
+      await t.run(ctx => ctx.db.patch(repo._id, patch));
+      const payload = routinesPr("synchronize");
+      payload.pull_request.body = body;
+      await dispatchPr(t, payload);
+      expect(github.findRepoInstallation).not.toHaveBeenCalled();
+    });
+
+    it.each(["@custom-handle review", "custom-handle review", "@custom-handle fix this"])(
+      "rejects the app's comment command %s", async (body) => {
+        const { t } = await setup();
+        const payload = comment(body);
+        const command = { ...payload, repository: monorepo, comment: { ...payload.comment, user: routinesBot } };
+        expect(selectWebhook("issue_comment", command, "pullfrog.yml")).toBeNull();
+        await t.action(internal.dispatch.handleEvent, { event: "issue_comment", delivery: "direct", payload: command });
+        expect(github.findRepoInstallation).not.toHaveBeenCalled();
+        expect(github.dispatchWorkflow).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   it("distinguishes the maintainer requesting work from the author of the issue", async () => {
     const t = convexTest(schema, modules);

@@ -82,6 +82,23 @@ General requests use the existing action's modes and appear as `task` runs.
 Deploy both the Convex backend and webhook Worker to enable them. The existing
 `issue_comment` App subscription and consumer action pin support these requests.
 
+## Automatic reviews for the routines app
+
+In `ecrofaidem/monorepo`, Pullfrog can review PRs by `mf-routines-bot[bot]`
+(GitHub bot user ID `357510995`) when they open, become ready for review, or
+receive a push from the app or a person. Other bot authors remain excluded.
+Bot pushes to human PRs and all bot comment commands stay blocked.
+
+After a maintainer merges the change, deploy only self-hosted Convex for
+the Scaleway installation. It receives webhooks directly. The monorepo
+already uses `review.authors_mode=all` and `review.on_push=true`, so no
+allowlist changes or new credentials are needed. Deploy the webhook Worker
+only for installations that route webhooks through it.
+
+Drafts and the ignore tag still suppress automatic reviews. Automatic reviews
+of the app's PRs use `authorPermission: none` even when a collaborator pushes.
+The run records who triggered it.
+
 ## Ignoring a PR
 
 Put `<!-- prfrog ignore -->` (the configured handle; the bare `<prfrog ignore>`

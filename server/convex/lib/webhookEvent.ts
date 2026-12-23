@@ -1,6 +1,6 @@
 import { isBot, shouldIgnorePullRequestEvent } from "../reviewPolicy";
 
-type User = { login: string; type: string };
+type User = { id?: number; login: string; type: string };
 type Repository = { name: string; owner: { login: string }; default_branch: string };
 type Installation = {
   id: number;
@@ -95,7 +95,7 @@ function text(value: unknown): string {
 }
 function user(value: unknown): User {
   const u = object(value);
-  return { login: text(u.login), type: text(u.type) };
+  return { ...count("id", u.id), login: text(u.login), type: text(u.type) };
 }
 function repoNames(value: unknown): RepoName[] {
   return (Array.isArray(value) ? value : []).map((r) => {
@@ -127,6 +127,7 @@ export function selectWebhook(
       if (
         !merged && shouldIgnorePullRequestEvent({
           action,
+          repository,
           ...(p.sender ? { sender: object(p.sender) } : {}),
           pull_request: pr.user ? { user: object(pr.user) } : {},
         })
