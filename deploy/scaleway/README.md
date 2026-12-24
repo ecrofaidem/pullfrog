@@ -57,10 +57,14 @@ with their frozen lockfiles.
 1. Copy `.env.example` to `.env` in this directory and restrict it to mode 0600.
 2. Generate `INSTANCE_SECRET` with `openssl rand -hex 32` and save it in `.env`.
 3. Confirm the VM's actual tailnet name and update the three URLs.
-4. Start the backend:
+4. Build and start the backend. Compose builds the backend and gateway from
+   this directory. The backend keeps the pinned Convex release and updates
+   Ubuntu packages and Node. The gateway runs a static Caddy binary. Rebuild
+   with `docker compose build --no-cache backend public-gateway` to refresh
+   packages when the Dockerfiles have not changed.
 
    ```sh
-   docker compose up -d backend
+   docker compose up -d --build backend
    ```
 
 5. Generate an admin key with `docker compose exec backend ./generate_admin_key.sh`.
@@ -144,8 +148,10 @@ failed backup units and the age of the latest successful snapshot.
 Restore the snapshot into an isolated directory with `restic restore`. Use the
 saved source revision and Compose file. Restore `instance.env` as `.env`, keeping
 the original instance secret. Stop the target backend and extract `data.tar`
-into its empty data volume, preserving numeric ownership. Start the backend
-with the saved image digest.
+into its empty data volume, preserving numeric ownership. Build the backend from the saved source
+revision with `docker compose build backend`. This preserves the pinned Convex
+version but can install newer Ubuntu updates. Older snapshots that specify an
+image digest directly use that image instead.
 
 For a restore test, block outbound network access so restored scheduled jobs
 cannot contact GitHub or refresh credentials. Verify the health route, database
